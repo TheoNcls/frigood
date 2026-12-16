@@ -479,6 +479,7 @@ class MealLogRead(BaseModel):
     notes: str | None = None
     preparation_id: int | None = None
     preparation: PreparationRead | None = None
+    pris_au_frigo: float = 0
     fridge_updates: list[str] = []
 
     model_config = {"from_attributes": True}

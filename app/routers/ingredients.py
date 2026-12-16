@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from app.database import get_db
 from app import openfoodfacts as off
-from app.models import Ingredient, IngredientNutriment, IngredientSource, Nutriment
+from app.models import Ingredient, IngredientNutriment, IngredientSource, Nutriment, PreparationIngredient
 from app.schemas import IngredientCreate, IngredientRead
 from app.auth import Principal, get_principal, require_admin
 from app.catalog_access import check_can_edit, check_name_free, is_visible, visible
@@ -256,6 +256,9 @@ def delete_ingredient(id: int, principal: Principal = Depends(get_principal), db
     if not ingredient or not is_visible(ingredient, principal):
         raise HTTPException(status_code=404, detail="Ingrédient introuvable")
     check_can_edit(ingredient, principal, "les ingrédients")
+    # La base effacerait l'ingrédient des plats préparés, donc des repas passés
+    if db.query(PreparationIngredient).filter(PreparationIngredient.ingredient_id == id).first():
+        raise HTTPException(status_code=400, detail=f"« {ingredient.nom} » a servi dans des plats préparés : le supprimer changerait les repas passés")
     db.delete(ingredient)
     try:
         db.commit()

@@ -23,6 +23,8 @@ export default function Modal({ title, onClose, children, wide = false }: {
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      // React fait remonter « submit » hors du portail : sans ça, valider ici validerait aussi le formulaire derrière
+      onSubmit={(e) => e.stopPropagation()}
     >
       <div
         role="dialog"

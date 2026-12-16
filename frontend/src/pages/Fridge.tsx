@@ -113,7 +113,7 @@ function Contents({ onAdd }: { onAdd: () => void }) {
                   <button className="btn-ghost" aria-label="Modifier" onClick={() => { setEditing(editing === item.id ? null : item.id); setRemoving(null); }}>
                     <Pencil className="h-4 w-4" />
                   </button>
-                  <button className="btn-ghost" aria-label="Retirer" onClick={() => { setRemoving(removing === item.id ? null : item.id); setEditing(null); }}>
+                  <button className="btn-ghost" aria-label="Supprimer" onClick={() => { setRemoving(removing === item.id ? null : item.id); setEditing(null); }}>
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
@@ -137,7 +137,7 @@ function EditPanel({ item, onClose }: { item: FridgeItem; onClose: () => void })
   const save = useMutation({
     mutationFn: () => {
       const q = parseFloat(quantite);
-      if (!Number.isFinite(q) || q <= 0) return api(`/fridge/${item.id}`, { method: "DELETE", query: { raison: "consomme" } });
+      if (q <= 0) return api(`/fridge/${item.id}`, { method: "DELETE" });
       return api(`/fridge/${item.id}`, { method: "PUT", body: { quantite: q, date_peremption: peremption || null } });
     },
     onSuccess: () => { invalidate(); onClose(); },
@@ -147,9 +147,14 @@ function EditPanel({ item, onClose }: { item: FridgeItem; onClose: () => void })
   return (
     <form
       className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3"
-      onSubmit={(e: FormEvent) => { e.preventDefault(); save.mutate(); }}
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        // Champ vidé : ce n'est pas 0, on ne supprime rien
+        if (!Number.isFinite(parseFloat(quantite))) return toast("Indique une quantité", "error");
+        save.mutate();
+      }}
     >
-      <Field label="Quantité" hint="0 = consommé entièrement">
+      <Field label="Quantité" hint="0 = supprimer du frigo">
         <input className="input" type="number" min={0} step="any" value={quantite} onChange={(e) => setQuantite(e.target.value)} />
       </Field>
       <Field label="Péremption">
@@ -163,31 +168,36 @@ function EditPanel({ item, onClose }: { item: FridgeItem; onClose: () => void })
   );
 }
 
-const REMOVE_REASONS = [
-  { value: "consomme", label: "Consommé" },
-  { value: "perime", label: "Périmé / jeté" },
-  { value: "suppression", label: "Erreur de saisie (efface de l'historique)" },
-] as const;
-
 function RemovePanel({ item, onClose }: { item: FridgeItem; onClose: () => void }) {
   const invalidate = useInvalidateFridge();
   const toast = useToast();
   const remove = useMutation({
-    mutationFn: (raison: string) => api(`/fridge/${item.id}`, { method: "DELETE", query: { raison } }),
-    onSuccess: () => { invalidate(); onClose(); },
+    mutationFn: (annulerPlat: boolean) => api<{ message: string; fridge_updates: string[] }>(`/fridge/${item.id}`, {
+      method: "DELETE", query: { annuler_plat: annulerPlat },
+    }),
+    onSuccess: (r) => {
+      invalidate();
+      toast(r.fridge_updates.length ? `${r.message}. 🧊 Remis au frigo : ${r.fridge_updates.join(", ")}` : r.message);
+      onClose();
+    },
     onError: (e) => toast(e.message, "error"),
   });
+  // Plat pas encore entamé : on peut annuler sa préparation
+  const annulable = !!item.preparation && item.quantite >= item.preparation.portions;
 
   return (
     <div className="mt-3 border-t border-slate-100 pt-3">
-      <div className="mb-2 text-sm text-slate-600">Pourquoi le retirer ?</div>
+      <div className="mb-2 text-sm text-slate-600">
+        Supprimer ce qu'il reste ? Les plats préparés et les repas déjà enregistrés ne changent pas.
+      </div>
       <div className="flex flex-wrap gap-2">
-        {REMOVE_REASONS.map((r) => (
-          <button key={r.value} className="btn-secondary" disabled={remove.isPending} onClick={() => remove.mutate(r.value)}>
-            {r.label}
+        <button className="btn-secondary" disabled={remove.isPending} onClick={() => remove.mutate(false)}>Supprimer</button>
+        {annulable && (
+          <button className="btn-secondary" disabled={remove.isPending} onClick={() => remove.mutate(true)}>
+            Annuler le plat et remettre ses ingrédients au frigo
           </button>
-        ))}
-        <button className="btn-ghost" onClick={onClose}>Annuler</button>
+        )}
+        <button className="btn-ghost" onClick={onClose}>Garder</button>
       </div>
     </div>
   );

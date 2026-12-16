@@ -6,7 +6,7 @@ from app.models import FridgeItem, Ingredient, MealLog, Recipe, User
 from app.schemas import MealLogCreate, MealLogRead
 from app.auth import Principal, get_principal, check_user_access
 from app.catalog_access import is_visible
-from app.fridge_service import consume_dish, consume_for_meal, pick_dish
+from app.fridge_service import cancel_preparation, consume_dish, consume_for_meal, pick_dish, restore_meal
 
 router = APIRouter(tags=["meal_logs"], dependencies=[Depends(get_principal)])
 
@@ -82,11 +82,23 @@ def list_meal_logs(
 
 
 @router.delete("/meal_logs/{id}")
-def delete_meal_log(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+def delete_meal_log(id: int, annuler_plat: bool = Query(default=False, description="Annule aussi le plat : ses ingrédients reviennent au frigo"),
+                    principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     log = db.get(MealLog, id)
     if not log:
         raise HTTPException(status_code=404, detail="Log introuvable")
     check_user_access(principal, log.user_id)
-    db.delete(log)
+    if annuler_plat:
+        prep = log.preparation
+        if not prep:
+            raise HTTPException(status_code=400, detail="Ce repas ne vient pas d'un plat préparé")
+        if db.query(MealLog).filter(MealLog.preparation_id == prep.id, MealLog.id != log.id).count():
+            raise HTTPException(status_code=400, detail="D'autres repas viennent de ce plat : supprime-les d'abord, ou remets seulement cette part au frigo")
+        db.delete(log)
+        db.flush()
+        updates = cancel_preparation(db, prep)
+    else:
+        updates = restore_meal(db, log)
+        db.delete(log)
     db.commit()
-    return {"message": "Repas supprimé"}
+    return {"message": "Repas supprimé", "fridge_updates": updates}

@@ -7,7 +7,7 @@ from app.schemas import FridgeItemCreate, FridgeItemUpdate, FridgeItemRead, Frid
 from app.auth import Principal, get_principal, check_user_access
 from app.catalog_access import is_visible
 from app.fridge_service import (
-    MAX_PREP_INGREDIENTS, consume_preparation_ingredients, create_preparation, log_history, remove_item,
+    MAX_PREP_INGREDIENTS, cancel_preparation, consume_preparation_ingredients, create_preparation, log_history, remove_item,
 )
 
 router = APIRouter(tags=["fridge"], dependencies=[Depends(get_principal)])
@@ -126,39 +126,20 @@ def update_fridge_item(id: int, data: FridgeItemUpdate, principal: Principal = D
 
 
 @router.delete("/fridge/{id}")
-def delete_fridge_item(id: int, raison: str = Query(default="suppression"),
+def delete_fridge_item(id: int, annuler_plat: bool = Query(default=False, description="Plat : remet aussi ses ingrédients au frigo"),
                        principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Retire ce qu'il reste. Les plats déjà préparés et les repas enregistrés ne changent pas."""
     item = _get_own_item(db, id, principal)
-    action = raison if raison in ("suppression", "perime", "consomme") else "suppression"
-
-    if action == "suppression":
-        # Erreur de saisie : l'élément n'aurait jamais dû exister, on efface aussi son historique
-        linked = db.query(FridgeHistory).filter(FridgeHistory.fridge_item_id == item.id)
-        if linked.count():
-            linked.delete(synchronize_session=False)
-        else:
-            # Élément ajouté avant l'existence du lien : on retrouve sa ligne d'ajout par l'aliment et les dates
-            query = db.query(FridgeHistory).filter(
-                FridgeHistory.user_id == item.user_id,
-                FridgeHistory.action == "ajout",
-                FridgeHistory.fridge_item_id.is_(None),
-                FridgeHistory.date_achat == item.date_achat,
-            )
-            if item.ingredient_id:
-                query = query.filter(FridgeHistory.ingredient_id == item.ingredient_id)
-            else:
-                query = query.filter(FridgeHistory.recipe_id == item.recipe_id)
-            ajout = query.order_by(FridgeHistory.id.desc()).first()
-            if ajout:
-                db.delete(ajout)
+    updates = []
+    if annuler_plat:
         prep = item.preparation
-        db.delete(item)
-        # Préparation saisie par erreur : inutile de la garder si aucun repas n'en vient
-        if prep and not db.query(MealLog).filter(MealLog.preparation_id == prep.id).count():
-            db.delete(prep)
+        if not prep:
+            raise HTTPException(status_code=400, detail="Seul un plat préparé peut être annulé")
+        if db.query(MealLog).filter(MealLog.preparation_id == prep.id).count():
+            raise HTTPException(status_code=400, detail="Des repas viennent de ce plat : supprime-les d'abord, ou supprime seulement le reste du plat")
+        updates = cancel_preparation(db, prep)
     else:
-        log_history(db, item.user_id, item, -item.quantite, action)
+        log_history(db, item.user_id, item, -item.quantite, "suppression")
         remove_item(db, item)
-
     db.commit()
-    return {"message": "Retiré du frigo"}
+    return {"message": "Plat annulé" if annuler_plat else "Supprimé du frigo", "fridge_updates": updates}

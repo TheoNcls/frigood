@@ -245,6 +245,8 @@ class MealLog(Base):
     notes = Column(String, nullable=True)
     # Part d'un plat préparé : sa composition réelle (ingrédients cochés, quantités modifiées)
     preparation_id = Column(Integer, ForeignKey("preparations.id", ondelete="SET NULL"), nullable=True)
+    # Quantité réellement retirée du frigo (g / ml, ou portions d'un plat) ; 0 : l'aliment n'y était pas
+    pris_au_frigo = Column(Float, nullable=False, default=0, server_default="0")
 
     user = relationship("User", back_populates="meal_logs")
     recipe = relationship("Recipe")
@@ -399,8 +401,10 @@ class FridgeHistory(Base):
     ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True)
     recipe_id = Column(Integer, ForeignKey("recipes.id", ondelete="SET NULL"), nullable=True)
     quantite = Column(Float, nullable=False)  # positif = ajout, négatif = retrait
-    action = Column(String(30), nullable=False)  # ajout, repas, cuisine, modification, suppression, perime
+    action = Column(String(30), nullable=False)  # ajout, repas, cuisine, modification, suppression, annulation (anciennes lignes : perime, consomme)
     meal_log_id = Column(Integer, ForeignKey("meal_logs.id", ondelete="SET NULL"), nullable=True)
+    # Action « cuisine » : le plat pour lequel l'ingrédient a été pris (pour le remettre si on annule le plat)
+    preparation_id = Column(Integer, ForeignKey("preparations.id", ondelete="SET NULL"), nullable=True, index=True)
     # Pas de clé étrangère : la ligne d'historique survit à la suppression de l'élément du frigo
     fridge_item_id = Column(Integer, nullable=True, index=True)
     date_achat = Column(Date, nullable=True)

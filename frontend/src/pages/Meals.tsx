@@ -7,6 +7,7 @@ import type { MealLog, MealLogCreate, Moment, TypeMesure } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import FoodPicker from "../components/FoodPicker";
 import FoodThumb from "../components/FoodThumb";
+import Modal from "../components/Modal";
 import { DishPicker, PrepareRecipeModal } from "../components/Preparation";
 import QuickMeals, { copyOf, useAddMeals } from "../components/QuickMeals";
 import { useToast } from "../components/Toast";
@@ -42,6 +43,7 @@ export default function Meals() {
   const [quantite, setQuantite] = useState("100");
   const [notes, setNotes] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [deleting, setDeleting] = useState<MealLog | null>(null);
 
   // Plat du frigo dont on prend une part (disparaît du frigo quand il est terminé)
   const dish = dishId ? (fridge.data ?? []).find((f) => f.id === dishId && f.recipe_id) : undefined;
@@ -90,8 +92,15 @@ export default function Meals() {
   const addAgain = useAddMeals();
 
   const deleteMeal = useMutation({
-    mutationFn: (id: number) => api(`/meal_logs/${id}`, { method: "DELETE" }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["meal_logs"] }),
+    mutationFn: ({ id, annulerPlat }: { id: number; annulerPlat: boolean }) =>
+      api<{ fridge_updates: string[] }>(`/meal_logs/${id}`, { method: "DELETE", query: { annuler_plat: annulerPlat } }),
+    onSuccess: ({ fridge_updates }) => {
+      queryClient.invalidateQueries({ queryKey: ["meal_logs"] });
+      queryClient.invalidateQueries({ queryKey: ["fridge"] });
+      queryClient.invalidateQueries({ queryKey: ["fridge_history"] });
+      toast(fridge_updates.length ? `Repas supprimé. 🧊 Remis au frigo : ${fridge_updates.join(", ")}` : "Repas supprimé");
+      setDeleting(null);
+    },
     onError: (e) => toast(e.message, "error"),
   });
 
@@ -113,6 +122,11 @@ export default function Meals() {
     });
   }
 
+  // Ce que le repas a pris au frigo : « 100 g », « 1 portion(s) »
+  const takenLabel = (log: MealLog) => log.recipe_id
+    ? `${fmt(log.pris_au_frigo, 1)} portion(s)`
+    : `${fmt(log.pris_au_frigo)} ${ingredients.byId.get(log.ingredient_id ?? -1)?.unite ?? "g"}`;
+
   const logs = [...(meals.data ?? [])].sort((a, b) => MOMENTS.indexOf(a.moment) - MOMENTS.indexOf(b.moment));
   const preview = logMacros(
     {
@@ -133,6 +147,28 @@ export default function Meals() {
         </Suspense>
       )}
       {preparing && <PrepareRecipeModal eatNow={{ date, moment }} onClose={() => setPreparing(false)} onDone={() => setDishId(null)} />}
+      {deleting && (
+        <Modal title="Supprimer ce repas ?" onClose={() => setDeleting(null)}>
+          <p className="text-sm text-slate-600">
+            {describeLog(deleting, ingredients.byId, recipes.byId)}
+            <br />
+            {deleting.pris_au_frigo > 0
+              ? `🧊 Pris au frigo : ${takenLabel(deleting)}, qui y reviendra.`
+              : "Rien n'avait été pris au frigo : rien n'y sera remis."}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button className="btn-primary" disabled={deleteMeal.isPending} onClick={() => deleteMeal.mutate({ id: deleting.id, annulerPlat: false })}>
+              {deleting.recipe_id && deleting.pris_au_frigo > 0 ? "Supprimer et remettre le plat au frigo" : "Supprimer"}
+            </button>
+            {deleting.preparation_id && (
+              <button className="btn-secondary" disabled={deleteMeal.isPending} onClick={() => deleteMeal.mutate({ id: deleting.id, annulerPlat: true })}>
+                Annuler aussi le plat et remettre ses ingrédients
+              </button>
+            )}
+            <button className="btn-ghost" onClick={() => setDeleting(null)}>Garder</button>
+          </div>
+        </Modal>
+      )}
       <PageHeader
         title="Repas"
         subtitle={formatLong(date)}
@@ -254,6 +290,7 @@ export default function Meals() {
                       <div className="text-xs text-slate-500">
                         {fmt(m.cal)} kcal · P {fmt(m.prot, 1)} g · G {fmt(m.gluc, 1)} g · L {fmt(m.lip, 1)} g
                       </div>
+                      {log.pris_au_frigo > 0 && <div className="mt-0.5 text-xs text-slate-500">🧊 Pris au frigo : {takenLabel(log)}</div>}
                       {log.notes && <div className="mt-0.5 text-xs italic text-slate-500">{log.notes}</div>}
                     </div>
                     <button
@@ -269,7 +306,7 @@ export default function Meals() {
                       className="btn-ghost px-2"
                       aria-label="Supprimer"
                       disabled={deleteMeal.isPending}
-                      onClick={() => deleteMeal.mutate(log.id)}
+                      onClick={() => setDeleting(log)}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

@@ -220,6 +220,8 @@ export interface MealLog {
   /** Part d'un plat préparé (null : ancien repas, recette d'origine) */
   preparation_id: number | null;
   preparation: Preparation | null;
+  /** Quantité retirée du frigo (g / ml, ou portions) ; 0 : l'aliment n'y était pas */
+  pris_au_frigo: number;
   fridge_updates: string[];
 }
 
@@ -299,7 +301,7 @@ export interface FridgeItem {
   preparation: Preparation | null;
 }
 
-export type FridgeAction = "ajout" | "repas" | "cuisine" | "modification" | "consomme" | "perime" | "suppression";
+export type FridgeAction = "ajout" | "repas" | "cuisine" | "modification" | "consomme" | "perime" | "suppression" | "annulation";
 
 export interface FridgeHistory {
   id: number;

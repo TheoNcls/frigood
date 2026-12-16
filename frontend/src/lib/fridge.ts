@@ -51,7 +51,8 @@ export const ACTION_LABELS: Record<FridgeAction, string> = {
   modification: "Modification",
   consomme: "Consommé",
   perime: "Périmé / jeté",
-  suppression: "Retiré",
+  suppression: "Supprimé",
+  annulation: "Annulation",
 };
 
 export const DUREE_RECETTE_DEFAUT = 3;

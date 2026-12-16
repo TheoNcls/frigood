@@ -13,7 +13,7 @@ def to_base_qty(ingredient: Ingredient, quantite: float, type_mesure: str | None
 
 
 def log_history(db: Session, user_id: int, item: FridgeItem, quantite: float, action: str,
-                meal_log_id: int | None = None, notes: str | None = None):
+                meal_log_id: int | None = None, notes: str | None = None, preparation_id: int | None = None):
     db.add(FridgeHistory(
         user_id=user_id,
         ingredient_id=item.ingredient_id,
@@ -21,6 +21,7 @@ def log_history(db: Session, user_id: int, item: FridgeItem, quantite: float, ac
         quantite=quantite,
         action=action,
         meal_log_id=meal_log_id,
+        preparation_id=preparation_id,
         fridge_item_id=item.id,
         date_achat=item.date_achat,
         date_peremption=item.date_peremption,
@@ -38,7 +39,8 @@ def remove_item(db: Session, item: FridgeItem):
 
 
 def consume(db: Session, user_id: int, qty: float, action: str, meal_log_id: int | None = None,
-            *, ingredient_id: int | None = None, recipe_id: int | None = None) -> float:
+            *, ingredient_id: int | None = None, recipe_id: int | None = None,
+            preparation_id: int | None = None) -> float:
     """Retire qty du frigo, en commençant par ce qui périme le plus tôt.
     Retourne la quantité réellement retirée (peut être 0 si rien au frigo)."""
     query = db.query(FridgeItem).filter(FridgeItem.user_id == user_id)
@@ -55,7 +57,7 @@ def consume(db: Session, user_id: int, qty: float, action: str, meal_log_id: int
         take = min(item.quantite, remaining)
         item.quantite -= take
         remaining -= take
-        log_history(db, user_id, item, -take, action, meal_log_id)
+        log_history(db, user_id, item, -take, action, meal_log_id, preparation_id=preparation_id)
         if item.quantite <= EPS:
             remove_item(db, item)
     return qty - remaining
@@ -93,7 +95,7 @@ def consume_preparation_ingredients(db: Session, user_id: int, prep: Preparation
     """Retire du frigo les ingrédients réellement utilisés (sans bloquer s'ils n'y sont pas)."""
     msgs = []
     for pi in prep.ingredients:
-        taken = consume(db, user_id, pi.quantite, "cuisine", ingredient_id=pi.ingredient_id)
+        taken = consume(db, user_id, pi.quantite, "cuisine", ingredient_id=pi.ingredient_id, preparation_id=prep.id)
         if taken > EPS and pi.ingredient:
             msgs.append(f"{pi.ingredient.nom} −{taken:.0f} {pi.ingredient.unite}")
     return msgs
@@ -113,6 +115,7 @@ def consume_dish(db: Session, log: MealLog, item: FridgeItem) -> list[str]:
     if take <= EPS:
         return []
     item.quantite -= take
+    log.pris_au_frigo = take
     log_history(db, log.user_id, item, -take, "repas", log.id)
     recipe = db.get(Recipe, item.recipe_id) if item.recipe_id else None
     nom = recipe.nom if recipe else "Plat"
@@ -131,5 +134,57 @@ def consume_for_meal(db: Session, log: MealLog) -> list[str]:
             qty = to_base_qty(ing, log.quantite, log.type_mesure)
             taken = consume(db, log.user_id, qty, "repas", log.id, ingredient_id=ing.id)
             if taken > EPS:
+                log.pris_au_frigo = taken
                 msgs.append(f"{ing.nom} −{taken:.0f} {ing.unite}")
+    return msgs
+
+
+def _put_back(db: Session, row: FridgeHistory, preparation_id: int | None = None) -> str | None:
+    """Remet au frigo ce qu'une ligne d'historique (repas, cuisine) en avait retiré : dans le même élément
+    s'il existe encore, sinon dans un élément recréé avec les mêmes dates."""
+    if not row.ingredient_id and not row.recipe_id:
+        return None   # aliment supprimé du catalogue depuis
+    qty = -row.quantite
+    item = db.get(FridgeItem, row.fridge_item_id) if row.fridge_item_id else None
+    if not item:
+        item = (db.query(FridgeItem)
+                .filter(FridgeItem.user_id == row.user_id,
+                        FridgeItem.ingredient_id == row.ingredient_id, FridgeItem.recipe_id == row.recipe_id,
+                        FridgeItem.preparation_id == preparation_id,
+                        FridgeItem.date_achat == row.date_achat, FridgeItem.date_peremption == row.date_peremption)
+                .order_by(FridgeItem.id).first())
+    if item:
+        item.quantite += qty
+    else:
+        item = FridgeItem(user_id=row.user_id, ingredient_id=row.ingredient_id, recipe_id=row.recipe_id, quantite=qty,
+                          date_achat=row.date_achat, date_peremption=row.date_peremption, preparation_id=preparation_id)
+        db.add(item)
+    db.flush()
+    log_history(db, row.user_id, item, qty, "annulation")
+    if row.ingredient_id:
+        ing = db.get(Ingredient, row.ingredient_id)
+        return f"{ing.nom} +{qty:.0f} {ing.unite}"
+    return f"{db.get(Recipe, row.recipe_id).nom} +{qty:g} portion(s)"
+
+
+def restore_meal(db: Session, log: MealLog) -> list[str]:
+    """Repas annulé : remet au frigo ce qui y avait été pris, et seulement ça."""
+    rows = (db.query(FridgeHistory)
+            .filter(FridgeHistory.meal_log_id == log.id, FridgeHistory.action == "repas", FridgeHistory.quantite < 0)
+            .order_by(FridgeHistory.id).all())
+    return [m for m in (_put_back(db, row, log.preparation_id) for row in rows) if m]
+
+
+def cancel_preparation(db: Session, prep: Preparation) -> list[str]:
+    """Plat annulé : il quitte le frigo et les ingrédients qui y avaient été pris y reviennent.
+    À n'appeler que si aucun repas ne vient de ce plat."""
+    for item in db.query(FridgeItem).filter(FridgeItem.preparation_id == prep.id).all():
+        log_history(db, item.user_id, item, -item.quantite, "annulation")
+        remove_item(db, item)
+    rows = (db.query(FridgeHistory)
+            .filter(FridgeHistory.preparation_id == prep.id, FridgeHistory.action == "cuisine", FridgeHistory.quantite < 0)
+            .order_by(FridgeHistory.id).all())
+    msgs = [m for m in (_put_back(db, row) for row in rows) if m]
+    db.flush()
+    db.delete(prep)
     return msgs
