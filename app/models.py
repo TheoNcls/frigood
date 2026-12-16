@@ -160,6 +160,8 @@ class User(Base):
     # Plan à long terme vers les objectifs (Markdown) : généré une fois par le coach, puis modifiable à la main
     plan_objectifs = Column(Text, nullable=True)
     plan_genere_at = Column(DateTime, nullable=True)
+    # Jour où ce plan a été écrit : ses dates sont en jj/mm, il sert à retrouver leur année
+    plan_ecrit_le = Column(Date, nullable=True)
     # Accès au coach IA (chaque bilan coûte un appel à Claude) : activé par l'administration
     coach_autorise = Column(Boolean, nullable=False, default=False, server_default=false())
     # Bilans Claude en plus du « un par semaine », accordés par l'administration (« Autoriser une nouvelle génération »)

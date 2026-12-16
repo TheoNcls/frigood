@@ -291,6 +291,26 @@ def parse_jalons(text: str, ref_year: int) -> list[dict]:
     return jalons
 
 
+def dated_jalons(text: str, written: date) -> list[dict]:
+    """Jalons avec l'année (absente des jj/mm) qui place le début du plan au plus près du jour où il a été écrit :
+    un plan écrit en décembre peut commencer en janvier suivant, ou avoir commencé en septembre."""
+    candidates = [parse_jalons(text, written.year + delta) for delta in (-1, 0, 1)]
+    # D'abord le plus de jalons lus : un 29/02 n'existe pas toutes les années
+    return min(candidates, key=lambda js: (-len(js), abs((js[0]["debut"] - written).days) if js else 0))
+
+
+def plan_written_on(old_text: str | None, new_text: str | None, old_written: date | None, today: date) -> date | None:
+    """Jour de référence après une modification : inchangé si c'est une retouche du plan en cours, sinon aujourd'hui."""
+    if not (new_text or "").strip():
+        return None
+    if old_written:
+        days = lambda js: {(j["debut"], j["fin"]) for j in js}
+        new = dated_jalons(new_text, old_written)
+        if new and days(new) & days(dated_jalons(old_text or "", old_written)) and new[-1]["fin"] >= today:
+            return old_written
+    return today
+
+
 _SPORTS_LINE = re.compile(r"sports?\s+compt[ée]s?\s*\**\s*:\s*\**\s*(.+)$", re.I)
 
 
@@ -359,8 +379,7 @@ def current_milestone(db: Session, user: User, today: date) -> dict | None:
     """Jalon (bloc) en cours, ou le prochain, et où on en est : km et D+ de la semaine, plus longue sortie du bloc."""
     if not (user.plan_objectifs or "").strip():
         return None
-    ref_year = (user.plan_genere_at.date() if user.plan_genere_at else today).year
-    jalons = parse_jalons(user.plan_objectifs, ref_year)
+    jalons = dated_jalons(user.plan_objectifs, user.plan_ecrit_le or today)
     if not jalons:
         return None
     idx = next((i for i, j in enumerate(jalons) if j["debut"] <= today <= j["fin"]), None)

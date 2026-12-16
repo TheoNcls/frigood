@@ -7,6 +7,8 @@ from sqlalchemy.exc import IntegrityError
 import bcrypt
 from app.database import get_db
 from app.models import Nutriment, User
+from app.plan import plan_written_on
+from app.push_service import now_local
 from app.schemas import UserCreate, UserUpdate, UserRead, UserWithToken, UserLogin, ChangePassword
 from app.auth import Principal, get_principal, require_service, check_user_access, create_token
 
@@ -92,6 +94,8 @@ def update_user(id: int, data: UserUpdate, principal: Principal = Depends(get_pr
     for key, value in data.model_dump(exclude_none=True, exclude=clearable | {"materiel", "nutriments_suivis"}).items():
         setattr(user, key, value)
     # Champs qu'on peut effacer : envoyés explicitement, même à null (g/kg à null = objectif fixe)
+    if "plan_objectifs" in data.model_fields_set and data.plan_objectifs != user.plan_objectifs:
+        user.plan_ecrit_le = plan_written_on(user.plan_objectifs, data.plan_objectifs, user.plan_ecrit_le, now_local().date())
     for key in clearable & data.model_fields_set:
         setattr(user, key, getattr(data, key))
     if data.nutriments_suivis is not None:

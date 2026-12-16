@@ -193,6 +193,7 @@ def generate_plan(user_id: int, principal: Principal = Depends(get_principal), d
         raise HTTPException(status_code=502, detail=str(e))
     user.plan_objectifs = text
     user.plan_genere_at = datetime.utcnow()
+    user.plan_ecrit_le = now_local().date()
     db.commit()
     db.refresh(user)
     return user
