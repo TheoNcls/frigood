@@ -12,4 +12,5 @@ PyJWT==2.10.1
 anthropic
 garminconnect==0.3.16
 pywebpush==2.5.0
+pypdf==7.4.0
 tzdata

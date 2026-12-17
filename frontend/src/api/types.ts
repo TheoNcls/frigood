@@ -316,6 +316,55 @@ export interface FridgeHistory {
   created_at: string | null;
 }
 
+/** Article lu sur un ticket de caisse (les lignes identiques sont regroupées). */
+export interface ReceiptLine {
+  libelle: string;
+  nombre: number;
+  /** Produit pesé : poids total en g */
+  poids_g: number | null;
+  total: number;
+  prix: number;
+  prix_unite: "article" | "kg";
+  tva: number | null;
+  /** Contenance lue dans le nom (« 2X90G ») */
+  taille: number | null;
+  taille_unite: "g" | "ml" | null;
+  statut: "associe" | "ignore" | "inconnu";
+  ingredient_id: number | null;
+  quantite_apprise: number | null;
+  prix_precedent: number | null;
+  suggestions: number[];
+}
+
+export interface ReceiptAnalysis {
+  enseigne: string | null;
+  date: string | null;
+  total: number | null;
+  somme: number;
+  remises: number;
+  nb_articles: number | null;
+  nb_lus: number;
+  /** Total et nombre d'articles conformes au ticket (null : le ticket ne donne pas son total) */
+  complet: boolean | null;
+  empreinte: string;
+  deja_ajoute_le: string | null;
+  articles: ReceiptLine[];
+}
+
+/** Nom de ticket connu : associé à un aliment, ou ignoré. */
+export interface ReceiptProduct {
+  id: number;
+  enseigne: string;
+  libelle: string;
+  ingredient_id: number | null;
+  ignore: boolean;
+  quantite: number | null;
+  prix: number | null;
+  prix_unite: "article" | "kg" | null;
+  prix_date: string | null;
+  historique: { date: string; prix: number; prix_unite: "article" | "kg" }[];
+}
+
 export interface GarminSyncResult {
   imported: number;
   skipped: number;

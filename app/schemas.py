@@ -533,6 +533,81 @@ class FridgeHistoryRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# --- Ticket de caisse ---
+
+class ReceiptText(BaseModel):
+    texte: str | None = Field(default=None, max_length=60000)
+    pdf_base64: str | None = Field(default=None, max_length=4_300_000)   # 3 Mo une fois décodé
+
+class ReceiptLine(BaseModel):
+    libelle: str
+    nombre: int
+    poids_g: float | None = None
+    total: float
+    prix: float
+    prix_unite: str                       # article, kg
+    tva: float | None = None
+    taille: float | None = None           # « 2X90G » dans le nom
+    taille_unite: str | None = None
+    statut: str                           # associe, ignore, inconnu
+    ingredient_id: int | None = None
+    quantite_apprise: float | None = None
+    prix_precedent: float | None = None   # dernier prix connu, dans la même unité
+    suggestions: list[int] = []
+
+class ReceiptAnalysis(BaseModel):
+    enseigne: str | None = None
+    date: date_type | None = None
+    total: float | None = None
+    somme: float
+    remises: float = 0
+    nb_articles: int | None = None
+    nb_lus: int
+    complet: bool | None = None
+    empreinte: str
+    deja_ajoute_le: datetime_type | None = None
+    articles: list[ReceiptLine]
+
+class ReceiptImportLine(BaseModel):
+    libelle: str = Field(min_length=1, max_length=120)
+    action: Literal["ajouter", "ignorer"]
+    ingredient_id: int | None = None
+    quantite: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)          # total, g / ml
+    quantite_article: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)  # à retenir pour ce nom
+    prix: float | None = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
+    prix_unite: Literal["article", "kg"] = "article"
+    date_peremption: date_type | None = None
+
+class ReceiptImport(BaseModel):
+    enseigne: str = Field(default="", max_length=60)
+    date: date_type
+    total: float | None = None
+    empreinte: str = Field(min_length=64, max_length=64)
+    forcer: bool = False                  # ticket déjà ajouté : l'ajouter quand même
+    articles: list[ReceiptImportLine] = Field(max_length=200)
+
+class PriceRead(BaseModel):
+    date: date_type
+    prix: float
+    prix_unite: str
+
+    model_config = {"from_attributes": True}
+
+class ReceiptProductRead(BaseModel):
+    id: int
+    enseigne: str
+    libelle: str
+    ingredient_id: int | None = None
+    ignore: bool
+    quantite: float | None = None
+    prix: float | None = None
+    prix_unite: str | None = None
+    prix_date: date_type | None = None
+    historique: list[PriceRead] = []
+
+    model_config = {"from_attributes": True}
+
+
 # --- Tâches ---
 
 RECURRENCES = ("daily", "weekly", "monthly")

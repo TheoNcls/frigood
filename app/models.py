@@ -415,6 +415,63 @@ class FridgeHistory(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class ReceiptProduct(Base):
+    """Nom lu sur un ticket de caisse et ce que la personne en fait : un aliment, ou rien (ignoré).
+    Plusieurs noms peuvent mener au même aliment (le magasin change ses libellés)."""
+    __tablename__ = "receipt_products"
+    __table_args__ = (UniqueConstraint("user_id", "enseigne", "libelle", name="uq_receipt_product"),)
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    enseigne = Column(String(60), nullable=False, default="", server_default="")   # vide : magasin non reconnu
+    libelle = Column(String(120), nullable=False)
+    # Vide et pas ignoré : l'aliment a été supprimé du catalogue, il est redemandé au prochain ticket
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True, index=True)
+    ignore = Column(Boolean, nullable=False, default=False, server_default=false())   # pas un aliment : ne plus le proposer
+    # Quantité par article (g / ml) choisie pour ce nom, si elle diffère du paquet du catalogue
+    quantite = Column(Float, nullable=True)
+    # Dernier prix connu, par article ou par kg
+    prix = Column(Float, nullable=True)
+    prix_unite = Column(String(10), nullable=True)
+    prix_date = Column(Date, nullable=True)
+
+    ingredient = relationship("Ingredient")
+    historique = relationship("PriceHistory", order_by="PriceHistory.date.desc(), PriceHistory.id.desc()", passive_deletes=True)
+
+
+class PriceHistory(Base):
+    """Une ligne à chaque changement de prix d'un produit lu sur un ticket."""
+    __tablename__ = "price_history"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    receipt_product_id = Column(Integer, ForeignKey("receipt_products.id", ondelete="SET NULL"), nullable=True, index=True)
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Recopiés : l'historique reste lisible si l'association est oubliée
+    enseigne = Column(String(60), nullable=False, default="", server_default="")
+    libelle = Column(String(120), nullable=False)
+    prix = Column(Float, nullable=False)
+    prix_unite = Column(String(10), nullable=False)   # article, kg
+    date = Column(Date, nullable=False)               # date du ticket
+
+
+class Receipt(Base):
+    """Ticket déjà ajouté au frigo : seulement de quoi le reconnaître (ni son texte, ni la carte de fidélité)."""
+    __tablename__ = "receipts"
+    __table_args__ = (UniqueConstraint("user_id", "empreinte", name="uq_receipt_empreinte"),)
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    empreinte = Column(String(64), nullable=False)
+    enseigne = Column(String(60), nullable=True)
+    date = Column(Date, nullable=True)
+    total = Column(Float, nullable=True)
+
+
 class Task(Base):
     __tablename__ = "tasks"
 

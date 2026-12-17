@@ -23,6 +23,7 @@ type Tab = "contenu" | "ajouter" | "historique";
 
 // Caméra et lecteur de code-barre chargés seulement au premier scan
 const ScanFoodModal = lazy(() => import("../components/ScanFoodModal"));
+const ReceiptImport = lazy(() => import("../components/ReceiptImport"));
 
 export default function Fridge() {
   const fridge = useFridge();
@@ -204,16 +205,18 @@ function RemovePanel({ item, onClose }: { item: FridgeItem; onClose: () => void 
 }
 
 function AddForm({ onDone }: { onDone: () => void }) {
-  const [kind, setKind] = useState<"ingredient" | "recette">("ingredient");
+  const [kind, setKind] = useState<"ingredient" | "recette" | "ticket">("ingredient");
   return (
     <Card>
       <div className="max-w-xl space-y-4">
         <Segmented
           value={kind}
           onChange={setKind}
-          options={[{ value: "ingredient", label: "Ingrédient" }, { value: "recette", label: "Plat cuisiné (recette)" }]}
+          options={[{ value: "ingredient", label: "Ingrédient" }, { value: "recette", label: "Plat cuisiné" }, { value: "ticket", label: "🧾 Ticket" }]}
         />
-        {kind === "ingredient" ? <AddIngredientForm onDone={onDone} /> : <PrepareRecipeForm onDone={onDone} />}
+        {kind === "ingredient" && <AddIngredientForm onDone={onDone} />}
+        {kind === "recette" && <PrepareRecipeForm onDone={onDone} />}
+        {kind === "ticket" && <Suspense fallback={<Spinner />}><ReceiptImport onDone={onDone} /></Suspense>}
       </div>
     </Card>
   );
