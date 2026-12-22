@@ -351,6 +351,27 @@ export interface ReceiptAnalysis {
   articles: ReceiptLine[];
 }
 
+/** Choix fait pour un article d'un ticket en cours (position dans analyse.articles). */
+export interface ReceiptDraftLine {
+  position: number;
+  action: "associer" | "ajouter" | "ignorer" | "passer";
+  ingredient_id: number | null;
+  nombre: number | null;
+  /** null : quantité par défaut */
+  quantite_article: number | null;
+  date_peremption: string | null;
+}
+
+/** Ticket en cours de vérification, partagé entre les appareils. */
+export interface ReceiptDraft {
+  id: number;
+  created_at: string;
+  enseigne: string;
+  date: string;
+  analyse: ReceiptAnalysis;
+  lignes: ReceiptDraftLine[];
+}
+
 /** Nom de ticket connu : associé à un aliment, ou ignoré. */
 export interface ReceiptProduct {
   id: number;

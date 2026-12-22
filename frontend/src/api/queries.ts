@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useAuth } from "../auth/AuthContext";
 import type {
-  Activity, ActivityType, BodyComposition, DailyRoutine, DailyStat, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog,
+  Activity, ActivityType, BodyComposition, DailyRoutine, DailyStat, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog, ReceiptDraft,
   Nutriment, Recipe, PlanMilestone, TaskOccurrence,
 } from "./types";
 
@@ -113,6 +113,16 @@ export function useFridge() {
   return useQuery({
     queryKey: ["fridge", uid],
     queryFn: () => api<FridgeItem[]>(`/users/${uid}/fridge/`),
+  });
+}
+
+/** Tickets de caisse en cours. `live` : suit ce qui est fait sur un autre appareil. */
+export function useReceiptDrafts({ live = false }: { live?: boolean } = {}) {
+  const uid = useUserId();
+  return useQuery({
+    queryKey: ["receipt_drafts", uid],
+    queryFn: () => api<ReceiptDraft[]>(`/users/${uid}/receipts/drafts`),
+    refetchInterval: live ? 4000 : false,
   });
 }
 

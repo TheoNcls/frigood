@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
-import { useFridge, useFridgeHistory, useIngredients, useRecipes } from "../api/queries";
+import { useFridge, useFridgeHistory, useIngredients, useReceiptDrafts, useRecipes } from "../api/queries";
 import type { FridgeItem, TypeMesure } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { FoodBadges } from "../components/FoodBadges";
@@ -206,17 +206,31 @@ function RemovePanel({ item, onClose }: { item: FridgeItem; onClose: () => void 
 
 function AddForm({ onDone }: { onDone: () => void }) {
   const [kind, setKind] = useState<"ingredient" | "recette" | "ticket">("ingredient");
+  const drafts = useReceiptDrafts().data ?? [];
+  const [openDraft, setOpenDraft] = useState<number | null>(null);
   return (
     <Card>
       <div className="max-w-xl space-y-4">
+        {/* Ticket commencé ici ou sur un autre appareil */}
+        {kind !== "ticket" && drafts.length > 0 && (
+          <button
+            type="button"
+            className="w-full rounded-xl bg-amber-50 px-3 py-2 text-left text-sm text-amber-900"
+            onClick={() => { setOpenDraft(drafts.length === 1 ? drafts[0].id : null); setKind("ticket"); }}
+          >
+            🧾 {drafts.length === 1
+              ? `Ticket en cours${drafts[0].enseigne && ` : ${drafts[0].enseigne}`} du ${formatFull(drafts[0].date)}.`
+              : `${drafts.length} tickets en cours.`} <span className="font-semibold underline">Continuer</span>
+          </button>
+        )}
         <Segmented
           value={kind}
-          onChange={setKind}
+          onChange={(k) => { setOpenDraft(null); setKind(k); }}
           options={[{ value: "ingredient", label: "Ingrédient" }, { value: "recette", label: "Plat cuisiné" }, { value: "ticket", label: "🧾 Ticket" }]}
         />
         {kind === "ingredient" && <AddIngredientForm onDone={onDone} />}
         {kind === "recette" && <PrepareRecipeForm onDone={onDone} />}
-        {kind === "ticket" && <Suspense fallback={<Spinner />}><ReceiptImport onDone={onDone} /></Suspense>}
+        {kind === "ticket" && <Suspense fallback={<Spinner />}><ReceiptImport initialDraft={openDraft} onDone={onDone} /></Suspense>}
       </div>
     </Card>
   );

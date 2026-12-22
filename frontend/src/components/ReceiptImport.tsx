@@ -1,10 +1,10 @@
-import { useMemo, useState, type ChangeEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, FileText, ListChecks, Plus, Undo2, Zap } from "lucide-react";
+import { Barcode, Check, FileText, ListChecks, Plus, Undo2, Zap } from "lucide-react";
 import { NewIngredientModal } from "../admin/IngredientsAdmin";
-import { api } from "../api/client";
-import { useIngredients } from "../api/queries";
-import type { Ingredient, ReceiptAnalysis, ReceiptLine, ReceiptProduct } from "../api/types";
+import { ApiError, api } from "../api/client";
+import { useIngredients, useReceiptDrafts } from "../api/queries";
+import type { Ingredient, ReceiptDraft, ReceiptDraftLine, ReceiptLine, ReceiptProduct } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { addDays, formatFull, todayISO } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
@@ -53,36 +53,77 @@ function toBase64(file: File): Promise<string> {
   });
 }
 
-/** Ticket de caisse (PDF ou texte copié) -> aliments au frigo. */
-export default function ReceiptImport({ onDone }: { onDone: () => void }) {
+const TYPING = 600;   // ms après la dernière touche
+
+/** Ticket de caisse (PDF ou texte copié) -> aliments au frigo. Gardé en base tant qu'il n'est pas terminé. */
+export default function ReceiptImport({ initialDraft, onDone }: { initialDraft: number | null; onDone: () => void }) {
   const user = useCurrentUser();
   const toast = useToast();
+  const queryClient = useQueryClient();
   const ingredients = useIngredients();
+  const drafts = useReceiptDrafts();
   const [file, setFile] = useState<File | null>(null);
   const [texte, setTexte] = useState("");
-  const [result, setResult] = useState<{ analysis: ReceiptAnalysis; mode: Mode } | null>(null);
+  const [open, setOpen] = useState<{ id: number; mode: Mode } | null>(initialDraft ? { id: initialDraft, mode: "rapide" } : null);
+  const queryKey = ["receipt_drafts", user.id];
 
-  const analyse = useMutation({
-    mutationFn: async (_mode: Mode) => api<ReceiptAnalysis>(`/users/${user.id}/receipts/analyse`, {
+  const start = useMutation({
+    mutationFn: async (_mode: Mode) => api<ReceiptDraft>(`/users/${user.id}/receipts/drafts`, {
       method: "POST", body: file ? { pdf_base64: await toBase64(file) } : { texte },
     }),
-    onSuccess: (analysis, mode) => setResult({ analysis, mode }),
+    onSuccess: async (draft, mode) => {
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData<ReceiptDraft[]>(queryKey, (old) => [draft, ...(old ?? []).filter((d) => d.id !== draft.id)]);
+      setOpen({ id: draft.id, mode });
+    },
+  });
+  const abandon = useMutation({
+    mutationFn: (id: number) => api(`/receipt_drafts/${id}`, { method: "DELETE" }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onError: (e) => toast(e.message, "error"),
   });
 
   function pickFile(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
     e.target.value = "";   // pouvoir rechoisir le même fichier
     if (f && f.size > MAX_PDF) return toast("PDF trop lourd (3 Mo maximum)", "error");
-    analyse.reset();
+    start.reset();
     setFile(f);
   }
 
-  if (result) return <Review {...result} onBack={() => setResult(null)} onDone={onDone} />;
+  if (open) {
+    const error = ingredients.data ? (drafts.data ? null : drafts.error) : ingredients.error;
+    if (error) return <ErrorMessage error={error} />;
+    if (!ingredients.data || !drafts.data) return <Spinner />;
+    const draft = drafts.data.find((d) => d.id === open.id);
+    if (draft) return <Review key={draft.id} draft={draft} mode={open.mode} onBack={() => setOpen(null)} onDone={onDone} />;
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-slate-600">Ce ticket n'est plus en cours : il a été terminé ou abandonné, peut-être sur un autre appareil.</p>
+        <button type="button" className="btn-secondary" onClick={() => setOpen(null)}>Ajouter un ticket</button>
+      </div>
+    );
+  }
 
-  // Le catalogue doit être chargé pour retrouver les aliments déjà associés
-  const ready = (!!file || !!texte.trim()) && !!ingredients.data;
+  const ready = !!file || !!texte.trim();
   return (
     <div className="space-y-4">
+      {!!drafts.data?.length && (
+        <ul className="space-y-2">
+          {drafts.data.map((d) => {
+            const left = d.lignes.filter((l) => l.action === "associer").length;
+            return (
+              <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <span>Ticket en cours : {d.enseigne || "magasin inconnu"} du {formatFull(d.date)}{left > 0 && `, ${left} à associer`}</span>
+                <span className="flex items-center">
+                  <button type="button" className="btn-secondary px-3 py-1.5" onClick={() => setOpen({ id: d.id, mode: "rapide" })}>Continuer</button>
+                  <ConfirmButton compact label="Abandonner ce ticket" confirmLabel="Abandonner" disabled={abandon.isPending} onConfirm={() => abandon.mutate(d.id)} />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <p className="text-sm text-slate-500">
         Ajoute le ticket PDF de l'appli du magasin, ou copie son texte. Au premier ticket, tu indiques à quoi correspond chaque nom ; ensuite c'est retenu.
       </p>
@@ -96,54 +137,166 @@ export default function ReceiptImport({ onDone }: { onDone: () => void }) {
         <Field label="Ou colle le texte du ticket">
           <textarea
             className="input min-h-32 font-mono text-xs"
-            placeholder={"LA VIE SAUCISSON VEG   3,30 EUR A\nCLEMENTINE CORSE VRA\n0,682 kg X 4,99EURO/kg   3,40 EUR A"}
+            placeholder={"TOFU NATURE 2X125G   3,50 EUR A\nPOMME GALA VRAC\n0,500 kg X 2,00EURO/kg   1,00 EUR A"}
             value={texte}
             onChange={(e) => setTexte(e.target.value)}
           />
         </Field>
       )}
       <div className="grid gap-2 sm:grid-cols-2">
-        <button type="button" className="btn-primary" disabled={!ready || analyse.isPending} onClick={() => analyse.mutate("rapide")}>
+        <button type="button" className="btn-primary" disabled={!ready || start.isPending} onClick={() => start.mutate("rapide")}>
           <Zap className="h-4 w-4" /> Ajout rapide
         </button>
-        <button type="button" className="btn-secondary" disabled={!ready || analyse.isPending} onClick={() => analyse.mutate("choix")}>
+        <button type="button" className="btn-secondary" disabled={!ready || start.isPending} onClick={() => start.mutate("choix")}>
           <ListChecks className="h-4 w-4" /> Ajout avec choix
         </button>
       </div>
-      <p className="text-xs text-slate-500">Rapide : paquet entier et péremption par défaut. Avec choix : tu règles les quantités et les dates.</p>
-      {analyse.isPending && <Spinner label="Lecture du ticket…" />}
-      <ErrorMessage error={analyse.error} />
+      <p className="text-xs text-slate-500">
+        Rapide : paquet entier et péremption par défaut. Avec choix : tu règles les quantités et les dates.
+        Tu peux charger le ticket sur PC, puis continuer sur le téléphone pour scanner.
+      </p>
+      {start.isPending && <Spinner label="Lecture du ticket…" />}
+      <ErrorMessage error={start.error} />
       <KnownProducts />
     </div>
   );
 }
 
-function Review({ analysis, mode: initialMode, onBack, onDone }: {
-  analysis: ReceiptAnalysis;
+const orNull = (s: string) => (Number.isFinite(parseFloat(s.replace(",", "."))) ? num(s) : null);
+
+/** Lignes du ticket : modifiées sur place, enregistrées une par une, et complétées par ce que fait un autre appareil. */
+function useDraftRows(draft: ReceiptDraft) {
+  const user = useCurrentUser();
+  const ingredients = useIngredients();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const queryKey = ["receipt_drafts", user.id];
+  useReceiptDrafts({ live: true });
+
+  const toRow = (l: ReceiptDraftLine, old?: Row): Row => {
+    const line = draft.analyse.articles[l.position];
+    const oldId = old?.ingredient?.id ?? null;
+    // Aliment tout juste créé : pas encore dans la liste rechargée
+    const ing = l.ingredient_id ? ingredients.byId.get(l.ingredient_id) ?? (oldId === l.ingredient_id ? old!.ingredient : null) : null;
+    const same = !!old && oldId === l.ingredient_id;
+    return {
+      line, ingredient: ing, peremption: l.date_peremption,
+      // Aliment supprimé du catalogue entre-temps : à associer de nouveau
+      action: l.action === "ajouter" && !ing ? "associer" : l.action,
+      // Même valeur : on garde le texte en cours de frappe (« 1, », champ vidé)
+      nombre: same && orNull(old.nombre) === l.nombre ? old.nombre : String(l.nombre ?? line.nombre),
+      parArticle: same && orNull(old.parArticle) === l.quantite_article ? old.parArticle
+        : l.quantite_article != null ? String(l.quantite_article) : ing ? defaultQty(line, ing) : "",
+    };
+  };
+
+  const [rows, setRows] = useState<Row[]>(() => draft.lignes.map((l) => toRow(l)));
+  const [enseigne, setEnseigne] = useState(draft.enseigne);
+  const [date, setDate] = useState(draft.date);
+  // À jour dès le clic, sans attendre l'affichage : quitter la page aussitôt après n'oublie rien
+  const latest = useRef(rows);
+  function apply(next: Row[]) {
+    latest.current = next;
+    setRows(next);
+  }
+
+  // Ce qui reste à envoyer
+  const dirty = useRef({ lines: new Set<number>(), meta: {} as { enseigne?: string; date?: string } });
+  const sending = useRef(false);
+  const closed = useRef(false);
+  const timer = useRef<number>();
+  const isDirty = () => dirty.current.lines.size > 0 || Object.keys(dirty.current.meta).length > 0;
+
+  async function flush() {
+    window.clearTimeout(timer.current);
+    if (closed.current || sending.current || !isDirty()) return;
+    const { lines, meta } = dirty.current;
+    dirty.current = { lines: new Set(), meta: {} };
+    sending.current = true;
+    const lignes = [...lines].map((i) => {
+      const r = latest.current[i];
+      return {
+        position: i, action: r.action, ingredient_id: r.ingredient?.id ?? null, nombre: orNull(r.nombre),
+        quantite_article: orNull(r.parArticle), date_peremption: r.peremption,
+      };
+    });
+    try {
+      const saved = await api<ReceiptDraft>(`/receipt_drafts/${draft.id}`, { method: "PUT", body: { ...meta, lignes } });
+      // Une lecture partie avant l'enregistrement ramènerait l'ancien état
+      await queryClient.cancelQueries({ queryKey });
+      sending.current = false;
+      queryClient.setQueryData<ReceiptDraft[]>(queryKey, (old) => old?.map((d) => (d.id === saved.id ? saved : d)));
+      if (isDirty()) schedule(0);
+    } catch (e) {
+      sending.current = false;
+      if (closed.current) return;
+      if (e instanceof ApiError && e.status === 404) {
+        queryClient.invalidateQueries({ queryKey });   // ticket terminé, ou aliment supprimé, sur un autre appareil
+        return;
+      }
+      lines.forEach((i) => dirty.current.lines.add(i));
+      dirty.current.meta = { ...meta, ...dirty.current.meta };
+      toast(`Choix pas encore enregistrés : ${(e as Error).message}`, "error");
+      schedule(5000);
+    }
+  }
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+  function schedule(delay: number) {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => flushRef.current(), delay);
+  }
+
+  // Quitter la page ou passer à une autre appli : on enregistre tout de suite
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") flushRef.current(); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      flushRef.current();
+    };
+  }, []);
+
+  // Nouvel état reçu du serveur : partout, sauf ce qu'on est en train de modifier ici
+  useEffect(() => {
+    if (sending.current) return;
+    const { lines, meta } = dirty.current;
+    apply(draft.lignes.map((l, i) => (lines.has(i) ? latest.current[i] : toRow(l, latest.current[i]))));
+    if (meta.enseigne === undefined) setEnseigne((e) => (e.trim() === draft.enseigne ? e : draft.enseigne));
+    if (meta.date === undefined) setDate(draft.date);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, ingredients.byId]);
+
+  return {
+    rows, enseigne, date,
+    setRow: (i: number, patch: Partial<Row>, delay = 0) => {
+      apply(latest.current.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+      dirty.current.lines.add(i);
+      schedule(delay);
+    },
+    changeEnseigne: (v: string) => { setEnseigne(v); dirty.current.meta.enseigne = v; schedule(TYPING); },
+    changeDate: (v: string) => { setDate(v); dirty.current.meta.date = v; schedule(0); },
+    /** Ticket ajouté : plus rien à enregistrer */
+    close: () => { closed.current = true; window.clearTimeout(timer.current); },
+  };
+}
+
+function Review({ draft, mode: initialMode, onBack, onDone }: {
+  draft: ReceiptDraft;
   mode: Mode;
   onBack: () => void;
   onDone: () => void;
 }) {
+  const analysis = draft.analyse;
   const user = useCurrentUser();
-  const ingredients = useIngredients();
   const invalidateFridge = useInvalidateFridge();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const { rows, setRow, enseigne, changeEnseigne, date, changeDate, close } = useDraftRows(draft);
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [enseigne, setEnseigne] = useState(analysis.enseigne ?? "");
-  const [date, setDate] = useState(analysis.date ?? todayISO());
   const [forcer, setForcer] = useState(false);
-  const [rows, setRows] = useState<Row[]>(() => analysis.articles.map((line) => {
-    const ing = line.ingredient_id ? ingredients.byId.get(line.ingredient_id) ?? null : null;
-    return {
-      line, ingredient: ing, nombre: String(line.nombre), peremption: null,
-      action: line.statut === "ignore" ? "ignorer" : ing ? "ajouter" : "associer",
-      parArticle: ing ? defaultQty(line, ing) : "",
-    };
-  }));
 
-  const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  // Aliment supprimé de la liste, ou action annulée : on revient à l'état de départ
+  // Article remis dans la liste : avec son aliment s'il en avait un
   const reset = (i: number) => setRow(i, rows[i].ingredient ? { action: "ajouter" } : { action: "associer" });
   const associate = (i: number, ing: Ingredient) =>
     setRow(i, { action: "ajouter", ingredient: ing, parArticle: defaultQty(rows[i].line, ing), peremption: null });
@@ -177,13 +330,19 @@ function Review({ analysis, mode: initialMode, onBack, onDone }: {
       },
     }),
     onSuccess: (r) => {
+      close();
+      queryClient.invalidateQueries({ queryKey: ["receipt_drafts"] });
       invalidateFridge();
       queryClient.invalidateQueries({ queryKey: ["receipt_products"] });
       toast(r.ajoutes ? `🧾 ${r.ajoutes} aliment(s) ajouté(s) au frigo` : "🧾 Ticket enregistré");
       if (r.ajoutes) onDone();
       else onBack();
     },
-    onError: (e) => toast(e.message, "error"),
+    onError: (e) => {
+      // Ajouté entre-temps sur un autre appareil : l'avertissement et sa case à cocher apparaissent
+      if (e instanceof ApiError && e.status === 409) queryClient.invalidateQueries({ queryKey: ["receipt_drafts"] });
+      toast(e.message, "error");
+    },
   });
 
   const blocked = todo.length ? `Encore ${todo.length} produit(s) à associer ou à ignorer`
@@ -193,7 +352,7 @@ function Review({ analysis, mode: initialMode, onBack, onDone }: {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="btn-ghost -ml-2" onClick={onBack}><Undo2 className="h-4 w-4" /> Autre ticket</button>
+        <button type="button" className="btn-ghost -ml-2" onClick={onBack}><Undo2 className="h-4 w-4" /> Mes tickets</button>
         <Segmented value={mode} onChange={setMode} options={[{ value: "rapide", label: "Rapide" }, { value: "choix", label: "Avec choix" }]} />
       </div>
 
@@ -205,9 +364,9 @@ function Review({ analysis, mode: initialMode, onBack, onDone }: {
       )}
 
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Magasin"><input className="input" maxLength={60} value={enseigne} onChange={(e) => setEnseigne(e.target.value)} /></Field>
+        <Field label="Magasin"><input className="input" maxLength={60} value={enseigne} onChange={(e) => changeEnseigne(e.target.value)} /></Field>
         <Field label="Date d'achat" hint={analysis.date ? undefined : "Absente du ticket"}>
-          <input className="input" type="date" max={todayISO()} value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          <input className="input" type="date" max={todayISO()} value={date} onChange={(e) => e.target.value && changeDate(e.target.value)} />
         </Field>
       </div>
 
@@ -258,11 +417,11 @@ function Review({ analysis, mode: initialMode, onBack, onDone }: {
                       label={r.line.poids_g ? `Poids total (${ing.unite})` : `Par article (${ing.unite})`}
                       hint={quantite(r) <= 0 ? "Poids du paquet inconnu : retenu pour la prochaine fois" : undefined}
                     >
-                      <input className="input" type="number" min={0} step="any" value={r.parArticle} onChange={(e) => setRow(i, { parArticle: e.target.value })} />
+                      <input className="input" type="number" min={0} step="any" value={r.parArticle} onChange={(e) => setRow(i, { parArticle: e.target.value }, TYPING)} />
                     </Field>
                     {!r.line.poids_g && (
                       <Field label="Nombre">
-                        <input className="input" type="number" min={0} step="any" value={r.nombre} onChange={(e) => setRow(i, { nombre: e.target.value })} />
+                        <input className="input" type="number" min={0} step="any" value={r.nombre} onChange={(e) => setRow(i, { nombre: e.target.value }, TYPING)} />
                       </Field>
                     )}
                     {mode === "choix" && (
@@ -288,6 +447,7 @@ function Review({ analysis, mode: initialMode, onBack, onDone }: {
       <Folded title={`Pas cette fois (${skipped.length})`} rows={skipped} onUndo={reset} />
 
       <div className="space-y-1">
+        <p className="text-center text-xs text-slate-500">Enregistré au fur et à mesure : tu peux continuer plus tard, ou sur un autre appareil.</p>
         <button type="button" className="btn-primary w-full" disabled={!!blocked || save.isPending || (!toAdd.length && !ignored.length)} onClick={() => save.mutate()}>
           {save.isPending ? "Ajout…" : toAdd.length ? `Ajouter ${toAdd.length} aliment(s) au frigo` : "Enregistrer les produits ignorés"}
         </button>
@@ -380,7 +540,7 @@ function Associate({ line, onPick, onIgnore, onSkip }: {
       )}
       {searching && (
         <div className="space-y-2 rounded-xl bg-slate-50 p-3">
-          <FoodPicker label="Aliment du catalogue" items={ingredients.list} counts={usage.ingredients} value={value} onChange={setValue} onScan={() => setModal("scan")} />
+          <FoodPicker label="Aliment du catalogue" items={ingredients.list} counts={usage.ingredients} value={value} onChange={setValue} />
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn-primary px-3 py-1.5" disabled={!selected} onClick={() => selected && onPick(selected)}>Associer</button>
             <button type="button" className="btn-ghost" onClick={() => setModal("create")}><Plus className="h-4 w-4" /> Nouvel aliment</button>
@@ -388,6 +548,7 @@ function Associate({ line, onPick, onIgnore, onSkip }: {
         </div>
       )}
       <div className="flex flex-wrap gap-1">
+        <button type="button" className="btn-ghost text-xs text-brand-700" onClick={() => setModal("scan")}><Barcode className="h-4 w-4" /> Scanner</button>
         {!searching && <button type="button" className="btn-ghost text-xs text-brand-700" onClick={() => setSearching(true)}>Choisir l'aliment</button>}
         <button type="button" className="btn-ghost text-xs" onClick={onIgnore}>Toujours ignorer</button>
         <button type="button" className="btn-ghost text-xs" onClick={onSkip}>Pas cette fois</button>

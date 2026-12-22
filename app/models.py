@@ -472,6 +472,39 @@ class Receipt(Base):
     total = Column(Float, nullable=True)
 
 
+class ReceiptDraft(Base):
+    """Ticket en cours de vérification : commencé sur le PC, il se continue sur le téléphone (pour scanner).
+    Supprimé dès que le ticket est ajouté au frigo ou abandonné."""
+    __tablename__ = "receipt_drafts"
+    __table_args__ = (UniqueConstraint("user_id", "empreinte", name="uq_receipt_draft"),)
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    empreinte = Column(String(64), nullable=False)
+    enseigne = Column(String(60), nullable=False, default="", server_default="")
+    date = Column(Date, nullable=False)
+    contenu = Column(Text, nullable=False)   # articles lus (JSON), sans le texte du ticket ni la carte de fidélité
+
+    lignes = relationship("ReceiptDraftLine", cascade="all, delete-orphan", order_by="ReceiptDraftLine.position")
+
+
+class ReceiptDraftLine(Base):
+    """Choix fait pour un article. Une ligne par article : deux appareils peuvent avancer sur le même ticket."""
+    __tablename__ = "receipt_draft_lines"
+    __table_args__ = (UniqueConstraint("draft_id", "position", name="uq_receipt_draft_line"),)
+
+    id = Column(Integer, primary_key=True)
+    draft_id = Column(Integer, ForeignKey("receipt_drafts.id", ondelete="CASCADE"), nullable=False)
+    position = Column(Integer, nullable=False)   # rang de l'article dans « contenu »
+    action = Column(String(10), nullable=False)  # associer, ajouter, ignorer, passer
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True)
+    nombre = Column(Float, nullable=True)
+    quantite_article = Column(Float, nullable=True)   # g / ml par article, ou poids total d'un produit pesé ; vide = par défaut
+    date_peremption = Column(Date, nullable=True)     # vide = par défaut
+
+
 class Task(Base):
     __tablename__ = "tasks"
 

@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -7,9 +8,11 @@ from app.auth import Principal, check_user_access, get_principal
 from app.catalog_access import is_visible, visible
 from app.database import get_db
 from app.fridge_service import log_history
-from app.models import FridgeItem, Ingredient, PriceHistory, Receipt, ReceiptProduct, User
+from app.models import FridgeItem, Ingredient, PriceHistory, Receipt, ReceiptDraft, ReceiptDraftLine, ReceiptProduct, User
 from app.push_service import now_local
-from app.schemas import ReceiptAnalysis, ReceiptImport, ReceiptProductRead, ReceiptText
+from app.schemas import (
+    ReceiptAnalysis, ReceiptDraftRead, ReceiptDraftUpdate, ReceiptImport, ReceiptProductRead, ReceiptText,
+)
 
 router = APIRouter(tags=["receipts"], dependencies=[Depends(get_principal)])
 
@@ -20,16 +23,21 @@ def _check(db: Session, user_id: int, principal: Principal):
         raise HTTPException(status_code=404, detail="Utilisateur introuvable")
 
 
-@router.post("/users/{user_id}/receipts/analyse", response_model=ReceiptAnalysis)
-def analyse(user_id: int, data: ReceiptText, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """Lit un ticket (PDF ou texte) et rapproche ses articles des aliments connus. N'enregistre rien."""
-    _check(db, user_id, principal)
+def _already_added(db: Session, user_id: int, empreinte: str):
+    done = db.query(Receipt).filter_by(user_id=user_id, empreinte=empreinte).first()
+    return done.created_at if done else None
+
+
+def _read(data: ReceiptText) -> dict:
     try:
         text = rc.pdf_text(data.pdf_base64) if data.pdf_base64 else (data.texte or "")
-        result = rc.parse(text, now_local().date())
+        return rc.parse(text, now_local().date())
     except rc.ReceiptError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
+def _match(db: Session, user_id: int, principal: Principal, result: dict) -> dict:
+    """Rapproche les articles lus des aliments déjà associés, ou propose les plus ressemblants."""
     catalog = {i.id: i for i in visible(db.query(Ingredient), Ingredient, principal)}
     known = db.query(ReceiptProduct).filter(ReceiptProduct.user_id == user_id).order_by(ReceiptProduct.updated_at).all()
     # Même nom dans une autre enseigne : accepté à défaut ; celui de cette enseigne l'emporte
@@ -49,8 +57,101 @@ def analyse(user_id: int, data: ReceiptText, principal: Principal = Depends(get_
             matcher = rc.Matcher([(i.id, i.nom) for i in catalog.values()]
                                  + [(p.ingredient_id, p.libelle) for p in known if p.ingredient_id in catalog])
         a["suggestions"] = matcher.suggest(a["libelle"])
-    done = db.query(Receipt).filter_by(user_id=user_id, empreinte=result["empreinte"]).first()
-    return {**result, "deja_ajoute_le": done.created_at if done else None}
+    return {**result, "deja_ajoute_le": _already_added(db, user_id, result["empreinte"])}
+
+
+@router.post("/users/{user_id}/receipts/analyse", response_model=ReceiptAnalysis)
+def analyse(user_id: int, data: ReceiptText, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Lit un ticket (PDF ou texte) et rapproche ses articles des aliments connus. N'enregistre rien."""
+    _check(db, user_id, principal)
+    return _match(db, user_id, principal, _read(data))
+
+
+# --- Tickets en cours ---
+
+MAX_DRAFTS = 20
+
+
+def _draft_read(db: Session, draft: ReceiptDraft) -> dict:
+    analysis = json.loads(draft.contenu)
+    analysis["deja_ajoute_le"] = _already_added(db, draft.user_id, draft.empreinte)
+    return {"id": draft.id, "created_at": draft.created_at, "enseigne": draft.enseigne, "date": draft.date,
+            "analyse": analysis, "lignes": draft.lignes}
+
+
+def _own_draft(db: Session, id: int, principal: Principal) -> ReceiptDraft:
+    draft = db.get(ReceiptDraft, id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Ce ticket n'est plus en cours")
+    check_user_access(principal, draft.user_id)
+    return draft
+
+
+@router.get("/users/{user_id}/receipts/drafts", response_model=list[ReceiptDraftRead])
+def list_drafts(user_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Tickets en cours de vérification, du plus récent au plus ancien."""
+    _check(db, user_id, principal)
+    drafts = (db.query(ReceiptDraft).options(selectinload(ReceiptDraft.lignes)).filter(ReceiptDraft.user_id == user_id)
+              .order_by(ReceiptDraft.created_at.desc(), ReceiptDraft.id.desc()).all())
+    return [_draft_read(db, d) for d in drafts]
+
+
+@router.post("/users/{user_id}/receipts/drafts", response_model=ReceiptDraftRead)
+def start_draft(user_id: int, data: ReceiptText, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Lit un ticket et le garde en cours. Le même ticket déjà en cours est repris là où il en était."""
+    _check(db, user_id, principal)
+    result = _read(data)
+    same = db.query(ReceiptDraft).filter_by(user_id=user_id, empreinte=result["empreinte"])
+    if (draft := same.first()):
+        return _draft_read(db, draft)
+    if db.query(ReceiptDraft).filter_by(user_id=user_id).count() >= MAX_DRAFTS:
+        raise HTTPException(status_code=400, detail="Trop de tickets en cours : termine ou abandonne les anciens")
+    analysis = ReceiptAnalysis.model_validate(_match(db, user_id, principal, result))
+    actions = {"associe": "ajouter", "ignore": "ignorer", "inconnu": "associer"}
+    draft = ReceiptDraft(
+        user_id=user_id, empreinte=analysis.empreinte, enseigne=analysis.enseigne or "",
+        date=analysis.date or now_local().date(), contenu=analysis.model_dump_json(exclude={"deja_ajoute_le"}),
+        lignes=[ReceiptDraftLine(position=i, action=actions[a.statut], ingredient_id=a.ingredient_id, nombre=a.nombre)
+                for i, a in enumerate(analysis.articles)],
+    )
+    db.add(draft)
+    try:
+        db.commit()
+    except IntegrityError:   # même ticket envoyé deux fois en même temps
+        db.rollback()
+        draft = same.one()
+    return _draft_read(db, draft)
+
+
+@router.put("/receipt_drafts/{id}", response_model=ReceiptDraftRead)
+def update_draft(id: int, data: ReceiptDraftUpdate, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Enregistre les choix au fur et à mesure. Seules les lignes envoyées changent : un autre appareil garde les siennes."""
+    draft = _own_draft(db, id, principal)
+    if data.enseigne is not None:
+        draft.enseigne = data.enseigne.strip()
+    if data.date is not None:
+        draft.date = data.date
+    lines = {l.position: l for l in draft.lignes}
+    for change in data.lignes:
+        line = lines.get(change.position)
+        if not line:
+            raise HTTPException(status_code=400, detail="Ligne de ticket inconnue")
+        if change.ingredient_id:
+            ing = db.get(Ingredient, change.ingredient_id)
+            if not ing or not is_visible(ing, principal):
+                raise HTTPException(status_code=404, detail="Aliment introuvable")
+        for key, value in change.model_dump(exclude={"position"}).items():
+            setattr(line, key, value)
+    db.commit()
+    db.refresh(draft)
+    return _draft_read(db, draft)
+
+
+@router.delete("/receipt_drafts/{id}")
+def abandon_draft(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    db.delete(_own_draft(db, id, principal))
+    db.commit()
+    return {"message": "Ticket abandonné"}
 
 
 def _save_price(db: Session, product: ReceiptProduct, prix: float, unite: str, when):
@@ -113,6 +214,8 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
         db.flush()
         log_history(db, user_id, item, a.quantite, "ajout", notes=f"Ticket {enseigne}".strip())
         added += 1
+    # Ajouté : il n'est plus en cours (ses lignes suivent en cascade)
+    db.query(ReceiptDraft).filter_by(user_id=user_id, empreinte=data.empreinte).delete(synchronize_session=False)
     if not done:
         db.add(Receipt(user_id=user_id, empreinte=data.empreinte, enseigne=enseigne or None, date=data.date, total=data.total))
     try:

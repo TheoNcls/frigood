@@ -586,6 +586,29 @@ class ReceiptImport(BaseModel):
     forcer: bool = False                  # ticket déjà ajouté : l'ajouter quand même
     articles: list[ReceiptImportLine] = Field(max_length=200)
 
+class ReceiptDraftLineIn(BaseModel):
+    position: int = Field(ge=0)
+    action: Literal["associer", "ajouter", "ignorer", "passer"]
+    ingredient_id: int | None = None
+    nombre: float | None = Field(default=None, ge=0, le=10_000, allow_inf_nan=False)
+    quantite_article: float | None = Field(default=None, ge=0, le=1_000_000, allow_inf_nan=False)
+    date_peremption: date_type | None = None
+
+    model_config = {"from_attributes": True}
+
+class ReceiptDraftUpdate(BaseModel):
+    enseigne: str | None = Field(default=None, max_length=60)
+    date: date_type | None = None
+    lignes: list[ReceiptDraftLineIn] = Field(default=[], max_length=200)   # seulement celles qui changent
+
+class ReceiptDraftRead(BaseModel):
+    id: int
+    created_at: datetime_type
+    enseigne: str
+    date: date_type
+    analyse: ReceiptAnalysis
+    lignes: list[ReceiptDraftLineIn]
+
 class PriceRead(BaseModel):
     date: date_type
     prix: float
