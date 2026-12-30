@@ -4,10 +4,11 @@ import { Barcode, Check, FileText, ListChecks, Plus, Undo2, Zap } from "lucide-r
 import { NewIngredientModal } from "../admin/IngredientsAdmin";
 import { ApiError, api } from "../api/client";
 import { useIngredients, useReceiptDrafts } from "../api/queries";
-import type { Ingredient, ReceiptDraft, ReceiptDraftLine, ReceiptLine, ReceiptProduct } from "../api/types";
+import type { Ingredient, Receipt, ReceiptDraft, ReceiptDraftLine, ReceiptItem, ReceiptLine, ReceiptProduct, ReceiptSummary } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { addDays, formatFull, todayISO } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
+import { searchKey } from "../lib/text";
 import { useUsageCounts } from "../lib/usage";
 import FoodPicker from "./FoodPicker";
 import { useInvalidateFridge } from "./Preparation";
@@ -125,7 +126,8 @@ export default function ReceiptImport({ initialDraft, onDone }: { initialDraft: 
         </ul>
       )}
       <p className="text-sm text-slate-500">
-        Ajoute le ticket PDF de l'appli du magasin, ou copie son texte. Au premier ticket, tu indiques à quoi correspond chaque nom ; ensuite c'est retenu.
+        Ajoute le ticket PDF de l'appli du magasin ou la facture La Fourche, ou copie son texte.
+        La première fois, tu indiques à quoi correspond chaque nom ; ensuite c'est retenu.
       </p>
       <label className="btn-secondary w-full cursor-pointer">
         <FileText className="h-4 w-4" /> {file ? file.name : "Choisir le ticket (PDF)"}
@@ -157,6 +159,7 @@ export default function ReceiptImport({ initialDraft, onDone }: { initialDraft: 
       </p>
       {start.isPending && <Spinner label="Lecture du ticket…" />}
       <ErrorMessage error={start.error} />
+      <PastReceipts />
       <KnownProducts />
     </div>
   );
@@ -318,15 +321,16 @@ function Review({ draft, mode: initialMode, onBack, onDone }: {
     mutationFn: () => api<{ ajoutes: number; ignores: number }>(`/users/${user.id}/receipts/import`, {
       method: "POST",
       body: {
-        enseigne, date, total: analysis.total, empreinte: analysis.empreinte, forcer,
-        articles: [
-          ...toAdd.map(({ r }) => ({
-            libelle: r.line.libelle, action: "ajouter", ingredient_id: r.ingredient!.id, quantite: quantite(r),
+        enseigne, date, total: analysis.total ?? analysis.somme, empreinte: analysis.empreinte, forcer,
+        // Tous les articles, dans l'ordre du ticket : il pourra être relu plus tard
+        articles: rows.map((r) => ({
+          libelle: r.line.libelle, reference: r.line.reference, action: r.action,
+          nombre: r.line.nombre, poids_g: r.line.poids_g, total: r.line.total, prix: r.line.prix, prix_unite: r.line.prix_unite,
+          ...(r.action === "ajouter" ? {
+            ingredient_id: r.ingredient!.id, quantite: quantite(r), date_peremption: peremption(r),
             quantite_article: r.line.poids_g ? null : num(r.parArticle),
-            prix: r.line.prix, prix_unite: r.line.prix_unite, date_peremption: peremption(r),
-          })),
-          ...ignored.map(({ r }) => ({ libelle: r.line.libelle, action: "ignorer" })),
-        ],
+          } : {}),
+        })),
       },
     }),
     onSuccess: (r) => {
@@ -334,6 +338,7 @@ function Review({ draft, mode: initialMode, onBack, onDone }: {
       queryClient.invalidateQueries({ queryKey: ["receipt_drafts"] });
       invalidateFridge();
       queryClient.invalidateQueries({ queryKey: ["receipt_products"] });
+      queryClient.invalidateQueries({ queryKey: ["receipts"] });
       toast(r.ajoutes ? `🧾 ${r.ajoutes} aliment(s) ajouté(s) au frigo` : "🧾 Ticket enregistré");
       if (r.ajoutes) onDone();
       else onBack();
@@ -375,6 +380,12 @@ function Review({ draft, mode: initialMode, onBack, onDone }: {
         {analysis.complet && " : tout correspond au total du ticket ✓"}
         {analysis.complet === false && ` alors que le ticket indique ${analysis.nb_articles ? `${analysis.nb_articles} article(s), ` : ""}${euros(analysis.total!)}. Vérifie qu'il ne manque rien.`}
       </p>
+
+      {analysis.non_lus?.length > 0 && (
+        <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {analysis.non_lus.length} ligne(s) de la facture n'ont pas pu être lues : {analysis.non_lus.join(", ")}. Ajoute ces produits à la main.
+        </p>
+      )}
 
       {todo.length > 0 && (
         <Group title={`À associer (${todo.length})`} action={nonFood.length > 1 && (
@@ -521,7 +532,7 @@ function Associate({ line, onPick, onIgnore, onSkip }: {
       {modal === "create" && (
         <NewIngredientModal
           allowClaude={user.is_admin}
-          initialName={line.libelle}
+          initialName={line.reference ? line.libelle.charAt(0) + line.libelle.slice(1).toLowerCase() : line.libelle}
           onClose={() => setModal(null)}
           onCreated={onPick}
           onExisting={(id) => { const ing = ingredients.byId.get(id); if (ing) onPick(ing); }}
@@ -557,6 +568,103 @@ function Associate({ line, onPick, onIgnore, onSkip }: {
   );
 }
 
+const PAST_STEP = 10;
+
+/** Tickets déjà ajoutés : on peut relire leurs articles et leurs prix. */
+function PastReceipts() {
+  const user = useCurrentUser();
+  const [shown, setShown] = useState(PAST_STEP);
+  const [open, setOpen] = useState<number | null>(null);
+  const receipts = useQuery({
+    queryKey: ["receipts", user.id],
+    queryFn: () => api<ReceiptSummary[]>(`/users/${user.id}/receipts`),
+  });
+  const list = receipts.data ?? [];
+  if (!list.length) return null;
+  return (
+    <details className="border-t border-slate-100 pt-3">
+      <summary className="cursor-pointer text-sm font-medium text-slate-600">Anciens tickets ({list.length})</summary>
+      <ul className="mt-2 divide-y divide-slate-100">
+        {list.slice(0, shown).map((r) => (
+          <li key={r.id}>
+            <button
+              type="button"
+              className="flex w-full items-baseline justify-between gap-2 py-2 text-left text-sm"
+              aria-expanded={open === r.id}
+              onClick={() => setOpen(open === r.id ? null : r.id)}
+            >
+              <span className="font-medium text-slate-900">{r.enseigne || "Magasin inconnu"}{r.date && ` du ${formatFull(r.date)}`}</span>
+              {r.total !== null && <span className="shrink-0 tabular-nums text-slate-600">{euros(r.total)}</span>}
+            </button>
+            {open === r.id && <PastReceipt id={r.id} onDeleted={() => setOpen(null)} />}
+          </li>
+        ))}
+      </ul>
+      {list.length > shown && (
+        <button type="button" className="btn-ghost text-xs" onClick={() => setShown(shown + PAST_STEP)}>Voir plus</button>
+      )}
+    </details>
+  );
+}
+
+function PastReceipt({ id, onDeleted }: { id: number; onDeleted: () => void }) {
+  const queryClient = useQueryClient();
+  const ingredients = useIngredients();
+  const toast = useToast();
+  const receipt = useQuery({ queryKey: ["receipts", "detail", id], queryFn: () => api<Receipt>(`/receipts/${id}`) });
+  const remove = useMutation({
+    mutationFn: () => api(`/receipts/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      onDeleted();
+      queryClient.invalidateQueries({ queryKey: ["receipts"] });
+      toast("Ticket supprimé. Ton frigo ne change pas");
+    },
+    onError: (e) => toast(e.message, "error"),
+  });
+  if (receipt.error) return <ErrorMessage error={receipt.error} />;
+  if (!receipt.data) return <Spinner />;
+
+  const fate = (a: ReceiptItem) => {
+    if (a.action === "ignorer") return "ignoré";
+    if (a.action === "passer") return "pas ajouté";
+    return `au frigo : ${fmt(a.quantite ?? 0)} ${ingredients.byId.get(a.ingredient_id ?? -1)?.unite ?? "g"}`;
+  };
+  const detail = (a: ReceiptItem) => {
+    if (a.prix === null) return null;
+    const count = a.poids_g ? `${fmt(a.poids_g)} g à ` : (a.nombre ?? 1) > 1 ? `${fmt(a.nombre!, 1)} × ` : "";
+    return count + prixLabel(a.prix, a.prix_unite ?? "article");
+  };
+  return (
+    <div className="mb-3 rounded-xl bg-slate-50 px-3 py-2">
+      {receipt.data.partiel && (
+        <p className="text-xs text-slate-500">
+          Ce ticket a été ajouté avant que le détail soit gardé : {receipt.data.articles.length
+            ? "voici ce qui est allé au frigo, sans les prix." : "ses articles ne sont pas connus."}
+        </p>
+      )}
+      <ul className="divide-y divide-slate-200/70">
+        {receipt.data.articles.map((a, i) => {
+          const nom = ingredients.byId.get(a.ingredient_id ?? -1)?.nom;
+          return (
+            <li key={i} className="flex items-baseline justify-between gap-2 py-1.5">
+              <div className="min-w-0">
+                <div className={`text-sm ${a.action === "ajouter" ? "text-slate-900" : "text-slate-500"}`}>{nom ?? a.libelle}</div>
+                <div className="text-xs text-slate-500">
+                  {[nom && nom !== a.libelle ? a.libelle : null, detail(a), fate(a)].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              {a.total !== null && <span className="shrink-0 text-sm tabular-nums text-slate-700">{euros(a.total)}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-1 flex justify-end">
+        <ConfirmButton compact label="Supprimer ce ticket de la liste" confirmLabel="Supprimer le ticket" disabled={remove.isPending} onConfirm={() => remove.mutate()} />
+      </div>
+    </div>
+  );
+}
+
 /** Ce que l'appli a retenu : associations (avec l'évolution des prix) et produits ignorés. */
 function KnownProducts() {
   const user = useCurrentUser();
@@ -575,8 +683,8 @@ function KnownProducts() {
   });
   const nameOf = (p: ReceiptProduct) => (p.ignore ? "Ignoré" : ingredients.byId.get(p.ingredient_id ?? -1)?.nom ?? "À associer de nouveau");
   const list = useMemo(() => {
-    const s = search.trim().toLowerCase();
-    return (products.data ?? []).filter((p) => !s || p.libelle.toLowerCase().includes(s) || nameOf(p).toLowerCase().includes(s))
+    const s = searchKey(search);
+    return (products.data ?? []).filter((p) => !s || searchKey(p.libelle).includes(s) || searchKey(nameOf(p)).includes(s))
       .sort((a, b) => Number(a.ignore) - Number(b.ignore));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [products.data, search, ingredients.byId]);
@@ -592,7 +700,7 @@ function KnownProducts() {
           <li key={p.id} className="flex items-start justify-between gap-2 py-2">
             <div className="min-w-0 text-xs text-slate-500">
               <div className={`text-sm ${p.ignore ? "text-slate-500" : "font-medium text-slate-900"}`}>{nameOf(p)}</div>
-              {p.libelle}{p.enseigne && ` · ${p.enseigne}`}
+              {p.libelle}{p.enseigne && ` · ${p.enseigne}`}{p.reference && ` · ${p.reference}`}
               {p.historique.length > 0 && (
                 <div>{p.historique.slice(0, 6).map((h) => `${prixLabel(h.prix, h.prix_unite)} (${formatFull(h.date)})`).join(" ← ")}</div>
               )}

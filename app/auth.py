@@ -34,8 +34,8 @@ def _jwt_secret() -> str:
     return secret
 
 
-def create_token(user_id: int) -> str:
-    payload = {"sub": str(user_id), "exp": int(time.time()) + TOKEN_TTL_SECONDS}
+def create_token(user_id: int, version: int = 0) -> str:
+    payload = {"sub": str(user_id), "v": version, "exp": int(time.time()) + TOKEN_TTL_SECONDS}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
@@ -52,11 +52,12 @@ def get_principal(
     if bearer:
         try:
             payload = jwt.decode(bearer.credentials, _jwt_secret(), algorithms=[JWT_ALGORITHM])
-            user_id = int(payload["sub"])
-        except (jwt.PyJWTError, KeyError, ValueError):
+            user_id, version = int(payload["sub"]), int(payload.get("v", 0))
+        except (jwt.PyJWTError, KeyError, ValueError, TypeError):
             raise HTTPException(status_code=401, detail="Session expirée, reconnecte-toi")
         user = db.get(User, user_id)
-        if not user:
+        # Version dépassée : mot de passe changé, ou « Déconnecter mes autres appareils »
+        if not user or version != user.session_version:
             raise HTTPException(status_code=401, detail="Session expirée, reconnecte-toi")
         return Principal(is_service=False, user_id=user.id, is_admin=user.is_admin)
     raise HTTPException(status_code=401, detail="Authentification requise")

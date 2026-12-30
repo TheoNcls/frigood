@@ -166,6 +166,7 @@ export function GarminSettingsCard() {
     mutationFn: (credentials: { email?: string; password?: string; mfa_code?: string }) =>
       api<GarminSyncResult>(`/users/${user.id}/garmin_sync`, { method: "POST", body: credentials }),
     onSuccess: async (res) => {
+      setBlocked(false);
       setNeedsMfa(false);
       setPassword("");
       setMfa("");
@@ -218,6 +219,11 @@ export function GarminSettingsCard() {
               {sync.isPending ? "Synchronisation…" : "Synchroniser"}
             </button>
           </div>
+          {blocked && (
+            <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              Garmin refuse pour le moment les appels du serveur de Frigood. Ta connexion est gardée : réessaie dans une heure ou deux.
+            </p>
+          )}
           <GarminMoreOptions
             top={<>
               <GarminLastSync />

@@ -1,7 +1,7 @@
 import json
 import os
 from datetime import datetime
-from sqlalchemy import false, true, Boolean, Column, Integer, String, Float, ForeignKey, Date, DateTime, Text, UniqueConstraint
+from sqlalchemy import false, true, Boolean, Column, Index, Integer, String, Float, ForeignKey, Date, DateTime, Text, UniqueConstraint, text
 from sqlalchemy.orm import deferred, relationship
 from app.database import Base
 
@@ -166,6 +166,9 @@ class User(Base):
     coach_autorise = Column(Boolean, nullable=False, default=False, server_default=false())
     # Bilans Claude en plus du « un par semaine », accordés par l'administration (« Autoriser une nouvelle génération »)
     coach_bilans_bonus = Column(Integer, nullable=False, default=0, server_default="0")
+
+    # Augmente à chaque changement de mot de passe ou « Déconnecter mes autres appareils » : les anciennes connexions sont refusées
+    session_version = Column(Integer, nullable=False, default=0, server_default="0")
 
     garmin_tokens = Column(String, nullable=True)
     # Zones cardiaques Garmin (profil course) : JSON {zones: [{zone, min, max}], fc_max, …}
@@ -419,7 +422,11 @@ class ReceiptProduct(Base):
     """Nom lu sur un ticket de caisse et ce que la personne en fait : un aliment, ou rien (ignoré).
     Plusieurs noms peuvent mener au même aliment (le magasin change ses libellés)."""
     __tablename__ = "receipt_products"
-    __table_args__ = (UniqueConstraint("user_id", "enseigne", "libelle", name="uq_receipt_product"),)
+    # Avec une référence (La Fourche), c'est elle qui compte : deux produits différents peuvent porter le même nom
+    __table_args__ = (
+        Index("uq_receipt_product_libelle", "user_id", "enseigne", "libelle", unique=True, postgresql_where=text("reference IS NULL")),
+        Index("uq_receipt_product_reference", "user_id", "enseigne", "reference", unique=True, postgresql_where=text("reference IS NOT NULL")),
+    )
 
     id = Column(Integer, primary_key=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -427,6 +434,7 @@ class ReceiptProduct(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     enseigne = Column(String(60), nullable=False, default="", server_default="")   # vide : magasin non reconnu
     libelle = Column(String(120), nullable=False)
+    reference = Column(String(40), nullable=True)   # référence du produit chez le marchand, si la facture la donne
     # Vide et pas ignoré : l'aliment a été supprimé du catalogue, il est redemandé au prochain ticket
     ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True, index=True)
     ignore = Column(Boolean, nullable=False, default=False, server_default=false())   # pas un aliment : ne plus le proposer
@@ -459,7 +467,7 @@ class PriceHistory(Base):
 
 
 class Receipt(Base):
-    """Ticket déjà ajouté au frigo : seulement de quoi le reconnaître (ni son texte, ni la carte de fidélité)."""
+    """Ticket déjà ajouté au frigo, avec ses articles pour le relire (ni son texte, ni la carte de fidélité)."""
     __tablename__ = "receipts"
     __table_args__ = (UniqueConstraint("user_id", "empreinte", name="uq_receipt_empreinte"),)
 
@@ -470,6 +478,27 @@ class Receipt(Base):
     enseigne = Column(String(60), nullable=True)
     date = Column(Date, nullable=True)
     total = Column(Float, nullable=True)
+
+    articles = relationship("ReceiptItem", cascade="all, delete-orphan", order_by="ReceiptItem.position")
+
+
+class ReceiptItem(Base):
+    """Article d'un ticket ajouté au frigo, tel qu'il a été lu, et ce qui en a été fait."""
+    __tablename__ = "receipt_items"
+
+    id = Column(Integer, primary_key=True)
+    receipt_id = Column(Integer, ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, nullable=False)
+    libelle = Column(String(120), nullable=False)
+    reference = Column(String(40), nullable=True)
+    nombre = Column(Float, nullable=True)
+    poids_g = Column(Float, nullable=True)
+    prix = Column(Float, nullable=True)
+    prix_unite = Column(String(10), nullable=True)   # article, kg
+    total = Column(Float, nullable=True)
+    action = Column(String(10), nullable=False)      # ajouter, ignorer, passer
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True)
+    quantite = Column(Float, nullable=True)          # mise au frigo (g / ml)
 
 
 class ReceiptDraft(Base):
@@ -528,6 +557,8 @@ class Task(Base):
     garmin_workout_id = Column(String(40), nullable=True)
     garmin_schedule_id = Column(String(40), nullable=True)
     garmin_envoye_at = Column(DateTime, nullable=True)
+    # Modifiée ou déplacée depuis l'envoi, et la montre n'a pas encore pu être mise à jour : refait à la prochaine synchro
+    garmin_a_renvoyer = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, default=datetime.utcnow)
 
     completions = relationship("TaskCompletion", cascade="all, delete-orphan", back_populates="task")
@@ -560,6 +591,28 @@ class TaskReminder(Base):
     date = Column(Date, nullable=False)
     kind = Column(String(4), nullable=False)
     sent_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AuthAttempt(Base):
+    """Essai de connexion ou de code : sert seulement à limiter leur nombre, effacé au bout d'un jour."""
+    __tablename__ = "auth_attempts"
+    __table_args__ = (Index("ix_auth_attempts_email", "action", "email", "created_at"),)
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    action = Column(String(12), nullable=False)   # connexion, code, reset
+    email = Column(String(255), nullable=False)   # tel que tapé (en minuscules), même sans compte à ce nom
+    ip = Column(String(64), nullable=True)
+
+
+class PasswordCode(Base):
+    """Code reçu par mail pour choisir un nouveau mot de passe : un seul par compte, haché, valable quelques minutes."""
+    __tablename__ = "password_codes"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    code_hash = Column(String(64), nullable=False)
+    expire_le = Column(DateTime, nullable=False)   # UTC
+    essais = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class PushSubscription(Base):

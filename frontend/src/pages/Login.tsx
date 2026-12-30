@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
+import PasswordByCode, { usePasswordByCode } from "../components/PasswordByCode";
 import { ErrorMessage, Field, Segmented } from "../components/ui";
 
 function numOrNull(v: string): number | null {
-  const n = parseFloat(v);
+  const n = parseFloat(v.replace(",", "."));
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
@@ -12,6 +13,8 @@ export default function Login() {
   const [tab, setTab] = useState<"login" | "register">("login");
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
+  const canReset = usePasswordByCode();
+  const [forgotten, setForgotten] = useState(false);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -52,6 +55,12 @@ export default function Login() {
           <p className="mt-1 text-sm text-slate-500">Ta nutrition végétarienne, ton frigo et ton sport</p>
         </div>
 
+        {forgotten ? (
+          <div className="card space-y-3">
+            <h2 className="card-title mb-0">Mot de passe oublié</h2>
+            <PasswordByCode initialEmail={email} onClose={() => { setForgotten(false); setError(null); }} />
+          </div>
+        ) : (
         <form onSubmit={submit} className="card space-y-4">
           <div className="flex justify-center">
             <Segmented
@@ -107,7 +116,11 @@ export default function Login() {
           <button type="submit" className="btn-primary w-full" disabled={pending}>
             {pending ? "…" : tab === "login" ? "Se connecter" : "Créer mon compte"}
           </button>
+          {tab === "login" && canReset && (
+            <button type="button" className="btn-ghost w-full" onClick={() => setForgotten(true)}>Mot de passe oublié ?</button>
+          )}
         </form>
+        )}
       </div>
     </div>
   );

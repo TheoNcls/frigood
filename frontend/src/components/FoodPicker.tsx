@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Barcode, Search } from "lucide-react";
+import { searchKey } from "../lib/text";
 import { sortByUsage } from "../lib/usage";
 
 interface Item {
@@ -19,8 +20,8 @@ export default function FoodPicker<T extends Item>({ label, items, counts, inFri
   const [search, setSearch] = useState("");
 
   const options = useMemo(() => {
-    const s = search.trim().toLowerCase();
-    const filtered = s ? items.filter((i) => i.nom.toLowerCase().includes(s)) : items;
+    const s = searchKey(search);
+    const filtered = s ? items.filter((i) => searchKey(i.nom).includes(s)) : items;
     return sortByUsage(filtered, counts);
   }, [items, counts, search]);
 
@@ -44,8 +45,8 @@ export default function FoodPicker<T extends Item>({ label, items, counts, inFri
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
-            const s = e.target.value.trim().toLowerCase();
-            const first = sortByUsage(items.filter((i) => i.nom.toLowerCase().includes(s)), counts)[0];
+            const s = searchKey(e.target.value);
+            const first = sortByUsage(items.filter((i) => searchKey(i.nom).includes(s)), counts)[0];
             if (first) onChange(first.id);
           }}
         />

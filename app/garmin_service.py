@@ -1,6 +1,8 @@
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -500,19 +502,64 @@ class GarminSessionExpired(Exception):
     """La session enregistrée ne passe plus : il faut se reconnecter (mot de passe)."""
 
 
-def login_with_tokens(user, db: Session):
-    """Connexion avec la session enregistrée, sans mot de passe (seul mode utilisé par la synchro automatique)."""
-    from garminconnect import Garmin
+class GarminUnavailable(Exception):
+    """Garmin injoignable, en panne ou qui bloque le serveur : la session enregistrée est gardée."""
 
-    try:
-        # Les tokens doivent être passés à login() : chargés à part, login() redemanderait email et mot de passe
+
+def unavailable_http(e: GarminUnavailable) -> HTTPException:
+    from app import garmin_auto
+    if garmin_auto.is_blocked_error(str(e)):
+        garmin_auto.block()
+        return HTTPException(status_code=429, detail="GARMIN_BLOQUE")
+    return HTTPException(status_code=503, detail="Garmin ne répond pas pour le moment : réessaie plus tard, ta connexion est gardée")
+
+
+def _causes(e: BaseException | None) -> str:
+    """Message d'une erreur et de celles qui l'ont provoquée : garminconnect cache la vraie raison sous un message général."""
+    out = []
+    while e is not None and len(out) < 6:
+        out.append(str(e))
+        e = e.__cause__ or e.__context__
+    return " < ".join(out)[:500]
+
+
+def login_with_tokens(user, db: Session):
+    """Connexion avec la session enregistrée, sans mot de passe (seul mode utilisé par la synchro automatique).
+    La session n'est oubliée que si Garmin la refuse vraiment (GarminSessionExpired), pas pour une coupure (GarminUnavailable)."""
+    from garminconnect import Garmin, GarminConnectAuthenticationError
+
+    tokens = user.garmin_tokens
+    for last_try in (False, True):
         api = Garmin()
-        api.login(tokenstore=user.garmin_tokens)
-        return api
-    except Exception as e:
-        user.garmin_tokens = None
-        db.commit()
-        raise GarminSessionExpired(str(e)) from e
+        try:
+            # Les tokens doivent être passés à login() : chargés à part, login() redemanderait email et mot de passe
+            api.login(tokenstore=tokens)
+            return api
+        except Exception as e:
+            reason = _causes(e)
+            expired = not api.client.di_refresh_token   # session enregistrée illisible
+            renewed = False
+            if not expired and re.search(r"\b401\b", reason):
+                # Refusée… ou renouvellement raté à cause d'une coupure : on le redemande pour en être sûr
+                try:
+                    api.client._refresh_di_token()
+                    renewed = True
+                    expired = last_try   # renouvelée, et pourtant toujours refusée
+                except GarminConnectAuthenticationError as refused:
+                    reason = _causes(refused)
+                    expired = bool(re.search(r"\b40[01]\b", str(refused)))
+                except Exception as other:
+                    reason = _causes(other)
+            if expired:
+                user.garmin_tokens = None
+                db.commit()
+                raise GarminSessionExpired(reason) from e
+            # Session renouvelée juste avant la coupure : l'ancienne ne marcherait plus
+            save_tokens(user, api, db)
+            tokens = user.garmin_tokens
+            if not renewed:
+                raise GarminUnavailable(reason) from e
+    raise GarminUnavailable("Garmin ne répond pas")
 
 
 def save_tokens(user, api, db: Session):
@@ -557,6 +604,12 @@ def run_sync(api, db: Session, user, today: date, history_days: int | None = Non
     try:
         from app.garmin_workouts import remove_done_workouts
         workouts_removed = remove_done_workouts(api, db, user, today)
+    except Exception:
+        db.rollback()
+    # Séances modifiées ou déplacées depuis leur envoi, quand la montre n'avait pas pu être mise à jour
+    try:
+        from app.garmin_workouts import resend_changed
+        resend_changed(api, db, user, today)
     except Exception:
         db.rollback()
     save_tokens(user, api, db)

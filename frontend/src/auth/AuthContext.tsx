@@ -1,11 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, getToken, setToken, setUnauthorizedHandler } from "../api/client";
 import type { AuthResponse, User } from "../api/types";
+import { restorePush, stopPush } from "../lib/push";
 
 // Au démarrage, serveur injoignable : 4 nouveaux essais espacés de 2 s avant d'abandonner
 const RETRIES = 4;
 const RETRY_MS = 2000;
+// Déconnexion : temps laissé pour arrêter les notifications avant de continuer
+const PUSH_STOP_MS = 2500;
 
 export interface RegisterData {
   nom: string;
@@ -23,6 +26,8 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   register: (data: RegisterData) => Promise<void>;
   logout: () => void;
+  /** Nouvelle connexion renvoyée par l'API (mot de passe changé, autres appareils déconnectés) */
+  adoptSession: (res: AuthResponse) => void;
   refreshUser: () => Promise<void>;
   setUser: (user: User) => void;
 }
@@ -38,19 +43,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(() => getToken() !== null);
   const queryClient = useQueryClient();
 
-  const logout = useCallback(() => {
+  const userId = useRef<number | null>(null);
+  userId.current = user?.id ?? null;
+
+  const endSession = useCallback(() => {
     setToken(null);
     setUser(null);
     queryClient.clear();
   }, [queryClient]);
 
+  /** Session refusée ou serveur injoignable : l'appareil ne doit plus recevoir les notifications de ce compte. */
+  const dropSession = useCallback(() => {
+    stopPush(null).catch(() => {});
+    endSession();
+  }, [endSession]);
+
+  const logout = useCallback(async () => {
+    // Avant d'oublier la connexion : il la faut pour prévenir le serveur
+    await Promise.race([
+      stopPush(userId.current).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, PUSH_STOP_MS)),
+    ]);
+    endSession();
+  }, [endSession]);
+
   useEffect(() => {
-    setUnauthorizedHandler(logout);
+    setUnauthorizedHandler(dropSession);
     return () => setUnauthorizedHandler(null);
-  }, [logout]);
+  }, [dropSession]);
 
   const refreshUser = useCallback(async () => {
     setUser(await api<User>("/users/me"));
+  }, []);
+
+  const adoptSession = useCallback((res: AuthResponse) => {
+    setToken(res.access_token);
+    setUser(stripToken(res));
+    restorePush(res.id).catch(() => {});   // facultatif : se réactive aussi dans le Profil
   }, []);
 
   useEffect(() => {
@@ -64,7 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .catch((e) => {
           if (cancelled) return;
           if ((e instanceof ApiError && e.status === 401) || n >= RETRIES) {
-            logout();
+            dropSession();
             setLoading(false);
           } else {
             setTimeout(() => attempt(n + 1), RETRY_MS);
@@ -73,22 +102,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     attempt(0);
     return () => { cancelled = true; };
-  }, [refreshUser, logout]);
+  }, [refreshUser, dropSession]);
+
+  // Appareil déjà abonné : le serveur sait à quel compte il appartient, même après « Déconnecter mes autres appareils »
+  const startedWithSession = useRef(getToken() !== null);
+  useEffect(() => {
+    if (!user?.id || !startedWithSession.current) return;
+    startedWithSession.current = false;
+    restorePush(user.id).catch(() => {});
+  }, [user?.id]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const res = await api<AuthResponse>("/users/login", { method: "POST", body: { email, password } });
-    setToken(res.access_token);
-    setUser(stripToken(res));
-  }, []);
+    adoptSession(await api<AuthResponse>("/users/login", { method: "POST", body: { email, password } }));
+  }, [adoptSession]);
 
   const register = useCallback(async (data: RegisterData) => {
-    const res = await api<AuthResponse>("/users/", { method: "POST", body: data });
-    setToken(res.access_token);
-    setUser(stripToken(res));
-  }, []);
+    adoptSession(await api<AuthResponse>("/users/", { method: "POST", body: data }));
+  }, [adoptSession]);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser, setUser }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, adoptSession, refreshUser, setUser }}>
       {children}
     </AuthContext.Provider>
   );

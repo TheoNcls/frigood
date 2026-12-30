@@ -1,18 +1,21 @@
 import json
 import calendar
+import logging
 from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.auth import Principal, check_user_access, get_principal
 from app.database import get_db
-from app.garmin_service import GarminSessionExpired, login_with_tokens, save_tokens
-from app.garmin_workouts import can_send, clean_exercises, clean_seance, remove_task, send_task
+from app import garmin_auto
+from app.garmin_service import GarminSessionExpired, GarminUnavailable, login_with_tokens, save_tokens, unavailable_http
+from app.garmin_workouts import can_send, clean_exercises, clean_seance, remove_task, send_task, update_watch
 from app.models import Activity, ActivityType, Task, TaskCompletion, User
 from app.push_service import now_local
 from app.schemas import TaskCreate, TaskDone, TaskOccurrence, TaskRead
 
 router = APIRouter(tags=["tasks"], dependencies=[Depends(get_principal)])
+log = logging.getLogger("frigood.tasks")
 
 MAX_RANGE_DAYS = 400
 
@@ -169,10 +172,33 @@ def create_task(user_id: int, data: TaskCreate, principal: Principal = Depends(g
     return task
 
 
+# Ce qui se voit sur la montre : le nom contient le titre et le jour
+WATCH_FIELDS = ("titre", "date", "notes", "recurrence", "activity_type_id", "seance")
+
+
+def _refresh_watch(db: Session, task: Task) -> str:
+    """Met à jour la séance déjà envoyée. La tâche est déjà enregistrée : un souci côté Garmin est repris à la prochaine synchro."""
+    user = task.user
+    if not user.garmin_tokens or garmin_auto.blocked_now():
+        return "plus_tard"
+    try:
+        api = login_with_tokens(user, db)
+        sent = update_watch(api, db, task, now_local().date())
+        save_tokens(user, api, db)
+        return "a_jour" if sent else "retiree"
+    except Exception as e:
+        db.rollback()
+        if garmin_auto.is_blocked_error(str(e)):
+            garmin_auto.block()
+        log.warning("Séance pas encore mise à jour sur la montre (tâche %s) : %s", task.id, str(e)[:200])
+        return "plus_tard"
+
+
 @router.put("/tasks/{id}", response_model=TaskRead)
 def update_task(id: int, data: TaskCreate, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     task = _own_task(db, id, principal)
     _check_type(db, data)
+    before = [getattr(task, k) for k in WATCH_FIELDS]
     for key, value in data.model_dump(exclude=SEANCE_FIELDS).items():
         setattr(task, key, value)
     # Séance changée seulement si le formulaire l'envoie (le report d'une tâche, par exemple, la garde)
@@ -184,8 +210,13 @@ def update_task(id: int, data: TaskCreate, principal: Principal = Depends(get_pr
     for c in list(task.completions):
         if c.date not in kept:
             db.delete(c)
+    on_watch = bool(task.garmin_workout_id) and before != [getattr(task, k) for k in WATCH_FIELDS]
+    if on_watch:
+        task.garmin_a_renvoyer = True
     db.commit()
+    montre = _refresh_watch(db, task) if on_watch or task.garmin_a_renvoyer else None
     db.refresh(task)
+    task.montre = montre
     return task
 
 
@@ -212,6 +243,8 @@ def _garmin_api(db: Session, task: Task):
         return login_with_tokens(user, db)
     except GarminSessionExpired:
         raise HTTPException(status_code=401, detail="SESSION_GARMIN_EXPIREE")
+    except GarminUnavailable as e:
+        raise unavailable_http(e)
 
 
 def _garmin_error(e: Exception):
@@ -236,6 +269,8 @@ def send_to_garmin(id: int, principal: Principal = Depends(get_principal), db: S
         if task.garmin_workout_id:
             remove_task(api, db, task)  # renvoi : on remplace l'ancienne
         send_task(api, db, task)
+        task.garmin_a_renvoyer = False
+        db.commit()
         save_tokens(task.user, api, db)
     except HTTPException:
         raise
@@ -248,6 +283,9 @@ def send_to_garmin(id: int, principal: Principal = Depends(get_principal), db: S
 @router.delete("/tasks/{id}/garmin")
 def remove_from_garmin(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     task = _own_task(db, id, principal)
+    if task.garmin_a_renvoyer:   # retirée exprès : la prochaine synchro ne doit pas la remettre
+        task.garmin_a_renvoyer = False
+        db.commit()
     if not task.garmin_workout_id:
         return {"message": "Pas de séance Garmin"}
     api = _garmin_api(db, task)

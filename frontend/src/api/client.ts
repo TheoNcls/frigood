@@ -79,7 +79,8 @@ export async function api<T>(path: string, { method = "GET", body, query }: Opti
       // réponse non JSON
     }
     // Une session Garmin expirée renvoie aussi 401 : ce n'est pas la session Frigood
-    if (res.status === 401 && token && detail !== "SESSION_GARMIN_EXPIREE") onUnauthorized?.();
+    // Ni une réponse à une requête partie avant un changement de connexion (mot de passe changé sur cet appareil)
+    if (res.status === 401 && token && token === getToken() && detail !== "SESSION_GARMIN_EXPIREE") onUnauthorized?.();
     throw new ApiError(res.status, detail);
   }
 

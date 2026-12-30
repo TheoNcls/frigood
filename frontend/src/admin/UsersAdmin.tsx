@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useToast } from "../components/Toast";
 import { Card, Empty, ErrorMessage, Spinner } from "../components/ui";
+import { searchKey } from "../lib/text";
 
 interface AdminUser {
   id: number;
@@ -55,9 +56,9 @@ export default function UsersAdmin() {
   });
 
   const rows = useMemo(() => {
-    const s = search.trim().toLowerCase();
+    const s = searchKey(search);
     const list = users.data ?? [];
-    return s ? list.filter((u) => u.nom.toLowerCase().includes(s) || u.email.toLowerCase().includes(s)) : list;
+    return s ? list.filter((u) => searchKey(u.nom).includes(s) || searchKey(u.email).includes(s)) : list;
   }, [users.data, search]);
   const allowed = (users.data ?? []).filter((u) => u.coach_access).length;
 

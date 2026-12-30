@@ -8,10 +8,12 @@ from app.auth import Principal, check_user_access, get_principal
 from app.catalog_access import is_visible, visible
 from app.database import get_db
 from app.fridge_service import log_history
-from app.models import FridgeItem, Ingredient, PriceHistory, Receipt, ReceiptDraft, ReceiptDraftLine, ReceiptProduct, User
+from app.models import (
+    FridgeHistory, FridgeItem, Ingredient, PriceHistory, Receipt, ReceiptDraft, ReceiptDraftLine, ReceiptItem, ReceiptProduct, User,
+)
 from app.push_service import now_local
 from app.schemas import (
-    ReceiptAnalysis, ReceiptDraftRead, ReceiptDraftUpdate, ReceiptImport, ReceiptProductRead, ReceiptText,
+    ReceiptAnalysis, ReceiptDraftRead, ReceiptDraftUpdate, ReceiptImport, ReceiptProductRead, ReceiptRead, ReceiptSummary, ReceiptText,
 )
 
 router = APIRouter(tags=["receipts"], dependencies=[Depends(get_principal)])
@@ -44,13 +46,18 @@ def _match(db: Session, user_id: int, principal: Principal, result: dict) -> dic
     by_label = {p.libelle: p for p in known if p.ignore or p.ingredient_id in catalog}
     by_label |= {p.libelle: p for p in known if p.enseigne == (result["enseigne"] or "") and p.libelle in by_label
                  and (p.ignore or p.ingredient_id in catalog)}
+    by_reference = {p.reference: p for p in known if p.reference and p.enseigne == (result["enseigne"] or "")
+                    and (p.ignore or p.ingredient_id in catalog)}
     matcher = None
     for a in result["articles"]:
-        p = by_label.get(a["libelle"])
+        # La référence d'abord (sûre), puis le même nom
+        p = by_reference.get(a["reference"]) or by_label.get(a["libelle"])
         a.update(statut="inconnu", ingredient_id=None, quantite_apprise=None, suggestions=[])
         if p:
-            a.update(statut="ignore" if p.ignore else "associe", ingredient_id=None if p.ignore else p.ingredient_id,
-                     quantite_apprise=p.quantite, prix_precedent=p.prix if p.prix_unite == a["prix_unite"] else None)
+            a.update(statut="ignore" if p.ignore else "associe", ingredient_id=None if p.ignore else p.ingredient_id)
+            # Même nom mais autre référence : le même aliment, peut-être dans un autre format (poids et prix à part)
+            if not (a["reference"] and p.reference and a["reference"] != p.reference):
+                a.update(quantite_apprise=p.quantite, prix_precedent=p.prix if p.prix_unite == a["prix_unite"] else None)
             continue
         if matcher is None:
             # Les anciens noms de ticket aident à reconnaître un libellé qui a changé
@@ -179,11 +186,22 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
     if done and not data.forcer:
         raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté au frigo")
     enseigne = data.enseigne.strip()
-    products = {p.libelle: p for p in db.query(ReceiptProduct).filter_by(user_id=user_id, enseigne=enseigne)}
+    products = db.query(ReceiptProduct).filter_by(user_id=user_id, enseigne=enseigne).all()
+    by_label = {p.libelle: p for p in products if not p.reference}
+    by_reference = {p.reference: p for p in products if p.reference}
+    items: list[ReceiptItem] = []
     added = ignored = 0
     for a in data.articles:
         label = rc.clean_label(a.libelle)
         if not label:
+            continue
+        reference = (a.reference or "").strip().upper() or None
+        kept = a.action == "ajouter"
+        items.append(ReceiptItem(
+            position=len(items), libelle=label, reference=reference, nombre=a.nombre, poids_g=a.poids_g, prix=a.prix,
+            prix_unite=a.prix_unite if a.prix is not None else None, total=a.total, action=a.action,
+            ingredient_id=a.ingredient_id if kept else None, quantite=a.quantite if kept else None))
+        if a.action == "passer":   # seulement gardé avec le ticket : redemandé la prochaine fois
             continue
         ing = None
         if a.action == "ajouter":
@@ -192,10 +210,17 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
                 raise HTTPException(status_code=404, detail=f"« {label} » : aliment introuvable")
             if not a.quantite:
                 raise HTTPException(status_code=400, detail=f"« {label} » : indique une quantité")
-        product = products.get(label)
+        product = by_reference.get(reference) if reference else by_label.get(label)
+        if not product and reference and (product := by_label.pop(label, None)):
+            product.reference = reference   # nom déjà connu, dont on découvre la référence
         if not product:
-            product = products[label] = ReceiptProduct(user_id=user_id, enseigne=enseigne, libelle=label)
+            product = ReceiptProduct(user_id=user_id, enseigne=enseigne, libelle=label, reference=reference)
             db.add(product)
+        product.libelle = label             # même référence, nom changé par le marchand
+        if reference:
+            by_reference[reference] = product
+        else:
+            by_label[label] = product
         product.ignore = ing is None
         product.ingredient_id = ing.id if ing else None
         db.flush()
@@ -216,14 +241,59 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
         added += 1
     # Ajouté : il n'est plus en cours (ses lignes suivent en cascade)
     db.query(ReceiptDraft).filter_by(user_id=user_id, empreinte=data.empreinte).delete(synchronize_session=False)
-    if not done:
-        db.add(Receipt(user_id=user_id, empreinte=data.empreinte, enseigne=enseigne or None, date=data.date, total=data.total))
+    if done:
+        done.enseigne, done.date, done.total = enseigne or None, data.date, data.total
+        done.articles = items
+    else:
+        db.add(Receipt(user_id=user_id, empreinte=data.empreinte, enseigne=enseigne or None, date=data.date, total=data.total, articles=items))
     try:
         db.commit()
     except IntegrityError:   # même ticket envoyé deux fois en même temps
         db.rollback()
         raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté au frigo")
     return {"ajoutes": added, "ignores": ignored}
+
+
+# --- Anciens tickets ---
+
+def _own_receipt(db: Session, id: int, principal: Principal) -> Receipt:
+    receipt = db.get(Receipt, id)
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Ticket introuvable")
+    check_user_access(principal, receipt.user_id)
+    return receipt
+
+
+@router.get("/users/{user_id}/receipts", response_model=list[ReceiptSummary])
+def list_receipts(user_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Tickets déjà ajoutés au frigo, du plus récent au plus ancien."""
+    _check(db, user_id, principal)
+    return (db.query(Receipt).filter(Receipt.user_id == user_id)
+            .order_by(Receipt.date.desc().nulls_last(), Receipt.id.desc()).all())
+
+
+@router.get("/receipts/{id}", response_model=ReceiptRead)
+def read_receipt(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    receipt = _own_receipt(db, id, principal)
+    result = {**ReceiptSummary.model_validate(receipt).model_dump(), "articles": receipt.articles, "partiel": False}
+    if not receipt.articles:
+        # Ajouté avant que le détail soit gardé : on retrouve ce qui est allé au frigo ce jour-là
+        rows = (db.query(FridgeHistory, Ingredient.nom).join(Ingredient, Ingredient.id == FridgeHistory.ingredient_id)
+                .filter(FridgeHistory.user_id == receipt.user_id, FridgeHistory.action == "ajout",
+                        FridgeHistory.date_achat == receipt.date, FridgeHistory.notes == f"Ticket {receipt.enseigne or ''}".strip())
+                .order_by(FridgeHistory.id).all())
+        result["partiel"] = True
+        result["articles"] = [{"libelle": nom, "action": "ajouter", "ingredient_id": h.ingredient_id, "quantite": h.quantite}
+                              for h, nom in rows]
+    return result
+
+
+@router.delete("/receipts/{id}")
+def delete_receipt(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Retire le ticket des anciens tickets. Le frigo, les associations et les prix ne changent pas."""
+    db.delete(_own_receipt(db, id, principal))
+    db.commit()
+    return {"message": "Ticket supprimé"}
 
 
 @router.get("/users/{user_id}/receipts/products", response_model=list[ReceiptProductRead])

@@ -49,6 +49,16 @@ export function useSetStatut() {
   });
 }
 
+/** Séance déjà envoyée à Garmin et modifiée : ce que la montre en sait maintenant. */
+interface SavedTask {
+  montre: "a_jour" | "retiree" | "plus_tard" | null;
+}
+const watchNote = (t: SavedTask) => (t.montre ? {
+  a_jour: ". ⌚ Séance mise à jour sur Garmin",
+  retiree: ". ⌚ Séance retirée de Garmin",
+  plus_tard: ". ⌚ La montre sera mise à jour à la prochaine synchro Garmin",
+}[t.montre] : "");
+
 /** Case à cocher : faite ↔ à faire (une tâche « pas faite » cochée devient faite). */
 export function useToggleTask() {
   const set = useSetStatut();
@@ -187,12 +197,12 @@ export function TaskFormBody({ date, task, onClose }: { date?: string; task?: Ta
 
   const save = useMutation({
     mutationFn: () => editing
-      ? api(`/tasks/${task.task_id}`, { method: "PUT", body: body() })
-      : api(`/users/${user.id}/tasks/`, { method: "POST", body: body() }),
-    onSuccess: () => {
+      ? api<SavedTask>(`/tasks/${task.task_id}`, { method: "PUT", body: body() })
+      : api<SavedTask>(`/users/${user.id}/tasks/`, { method: "POST", body: body() }),
+    onSuccess: (saved) => {
       invalidate();
       toast(editing
-        ? (seanceDirty && task.garmin_envoye ? "Tâche modifiée : renvoie la séance sur ta montre pour la mettre à jour" : "Tâche modifiée")
+        ? `Tâche modifiée${watchNote(saved)}`
         : hasSeance(seance) ? "Séance ajoutée : ouvre-la dans l'agenda pour l'envoyer sur ta montre" : "Tâche ajoutée");
       onClose();
     },
@@ -402,8 +412,8 @@ export function OverdueTasks() {
   const [editing, setEditing] = useState<TaskOccurrence | null>(null);
 
   const postpone = useMutation({
-    mutationFn: (t: TaskOccurrence) => api(`/tasks/${t.task_id}`, { method: "PUT", body: taskInput(t, { date: today }) }),
-    onSuccess: () => { invalidate(); toast("Tâche reportée à aujourd'hui"); },
+    mutationFn: (t: TaskOccurrence) => api<SavedTask>(`/tasks/${t.task_id}`, { method: "PUT", body: taskInput(t, { date: today }) }),
+    onSuccess: (saved) => { invalidate(); toast(`Tâche reportée à aujourd'hui${watchNote(saved)}`); },
     onError: (e) => toast(e.message, "error"),
   });
 

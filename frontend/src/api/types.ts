@@ -319,6 +319,8 @@ export interface FridgeHistory {
 /** Article lu sur un ticket de caisse (les lignes identiques sont regroupées). */
 export interface ReceiptLine {
   libelle: string;
+  /** Référence chez le marchand (facture La Fourche) */
+  reference: string | null;
   nombre: number;
   /** Produit pesé : poids total en g */
   poids_g: number | null;
@@ -346,6 +348,8 @@ export interface ReceiptAnalysis {
   nb_lus: number;
   /** Total et nombre d'articles conformes au ticket (null : le ticket ne donne pas son total) */
   complet: boolean | null;
+  /** Références de la facture dont la ligne n'a pas pu être lue */
+  non_lus: string[];
   empreinte: string;
   deja_ajoute_le: string | null;
   articles: ReceiptLine[];
@@ -372,11 +376,41 @@ export interface ReceiptDraft {
   lignes: ReceiptDraftLine[];
 }
 
+/** Ticket déjà ajouté au frigo. */
+export interface ReceiptSummary {
+  id: number;
+  created_at: string | null;
+  enseigne: string | null;
+  date: string | null;
+  total: number | null;
+}
+
+export interface ReceiptItem {
+  libelle: string;
+  reference: string | null;
+  nombre: number | null;
+  poids_g: number | null;
+  prix: number | null;
+  prix_unite: "article" | "kg" | null;
+  total: number | null;
+  action: "ajouter" | "ignorer" | "passer";
+  ingredient_id: number | null;
+  /** Mise au frigo (g / ml) */
+  quantite: number | null;
+}
+
+export interface Receipt extends ReceiptSummary {
+  articles: ReceiptItem[];
+  /** Ajouté avant que le détail soit gardé : retrouvé d'après le frigo, sans les prix */
+  partiel: boolean;
+}
+
 /** Nom de ticket connu : associé à un aliment, ou ignoré. */
 export interface ReceiptProduct {
   id: number;
   enseigne: string;
   libelle: string;
+  reference: string | null;
   ingredient_id: number | null;
   ignore: boolean;
   quantite: number | null;

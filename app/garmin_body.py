@@ -260,6 +260,8 @@ def recompute_body_fitness(db: Session, user_id: int) -> tuple[int, int]:
             continue
         if values:
             for k, v in values.items():
+                if row.modifie and k in ("poids_kg", "masse_grasse_pct"):
+                    continue  # corrigés à la main : on garde la correction
                 setattr(row, k, v)
             weigh += 1
     for row in db.query(FitnessMetric).filter(FitnessMetric.user_id == user_id, FitnessMetric.raw_data.isnot(None)):

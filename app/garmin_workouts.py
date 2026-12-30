@@ -5,6 +5,7 @@ et de blocs répétés, chacune en durée ou en distance, avec une cible en zone
 ou en allure. Avec une cible « zone 3 », la montre applique ses propres zones : celles réglées dans Garmin.
 """
 import json
+import re
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -580,17 +581,46 @@ def remove_done_workouts(api, db: Session, user: User, today) -> int:
     return removed
 
 
-def remove_task(api, db: Session, task: Task) -> None:
-    """Retire la séance du calendrier Garmin et de la bibliothèque (ce qui existe encore)."""
+def resend_changed(api, db: Session, user: User, today) -> int:
+    """Séances modifiées dont la mise à jour sur la montre avait échoué (coupure, Garmin qui bloque)."""
+    changed = db.query(Task).filter(Task.user_id == user.id, Task.garmin_a_renvoyer.is_(True)).order_by(Task.date).limit(MAX_CLEANUP).all()
+    for task in changed:
+        update_watch(api, db, task, today)
+    return len(changed)
+
+
+def update_watch(api, db: Session, task: Task, today) -> bool:
+    """Remplace la séance déjà envoyée par sa nouvelle version. Renvoie False si elle est seulement retirée
+    (jour passé, déjà faite, devenue récurrente ou sans détail). En cas d'erreur, garmin_a_renvoyer reste vrai."""
+    remove_task(api, db, task, strict=True)
+    sendable = can_send(task) and not task.recurrence and task.date >= today and not is_done(db, task)
+    if sendable:
+        send_task(api, db, task)
+    task.garmin_a_renvoyer = False
+    db.commit()
+    return sendable
+
+
+def _already_gone(e: Exception) -> bool:
+    """Garmin répond que la séance n'existe plus (et non une coupure, une session refusée ou un blocage)."""
+    m = re.search(r"API Error (\d{3})", str(e))
+    return bool(m) and m.group(1)[0] == "4" and m.group(1) not in ("401", "403", "408", "429")
+
+
+def remove_task(api, db: Session, task: Task, strict: bool = False) -> None:
+    """Retire la séance du calendrier Garmin et de la bibliothèque (ce qui existe encore).
+    strict : une coupure est signalée, au lieu de laisser l'ancienne séance oubliée sur la montre."""
     if task.garmin_schedule_id:
         try:
             api.unschedule_workout(task.garmin_schedule_id)
-        except Exception:
-            pass  # déjà retirée côté Garmin
+        except Exception as e:
+            if strict and not _already_gone(e):
+                raise
     if task.garmin_workout_id:
         try:
             api.delete_workout(task.garmin_workout_id)
-        except Exception:
-            pass
+        except Exception as e:
+            if strict and not _already_gone(e):
+                raise
     task.garmin_workout_id = task.garmin_schedule_id = task.garmin_envoye_at = None
     db.commit()

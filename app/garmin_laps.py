@@ -11,7 +11,7 @@ import time
 from sqlalchemy.orm import Session
 
 from app import garmin_auto
-from app.garmin_service import PACE_SPORTS, GarminSessionExpired, _num, login_with_tokens, save_tokens
+from app.garmin_service import PACE_SPORTS, GarminSessionExpired, GarminUnavailable, _num, login_with_tokens, save_tokens
 from app.garmin_workouts import PACE_MARGIN_S
 from app.models import Activity, Task, User
 
@@ -182,6 +182,10 @@ def fetch_missing_laps(db: Session, user: User, activities: list[Activity], max_
     try:
         api = login_with_tokens(user, db)
     except GarminSessionExpired:
+        return 0
+    except GarminUnavailable as e:
+        if garmin_auto.is_blocked_error(str(e)):
+            garmin_auto.block()
         return 0
     done = 0
     for activity in todo:

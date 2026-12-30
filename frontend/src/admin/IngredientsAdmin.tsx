@@ -12,6 +12,7 @@ import { useToast } from "../components/Toast";
 import { Card, ConfirmButton, Empty, ErrorMessage, Field, Segmented, Spinner } from "../components/ui";
 import { formatFull } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
+import { searchKey } from "../lib/text";
 import BarcodeScanner from "../components/BarcodeScanner";
 import AiImport from "./AiImport";
 import IngredientForm from "./IngredientForm";
@@ -27,10 +28,10 @@ export default function IngredientsAdmin({ mode = "admin" }: { mode?: CatalogMod
   const [scope, setScope] = useState<CatalogScope>("miens");
 
   const rows = useMemo(() => {
-    const s = search.trim().toLowerCase();
+    const s = searchKey(search);
     return ingredients.list
       .filter((i) => inScope(i, scope, me.id))
-      .filter((i) => !s || i.nom.toLowerCase().includes(s) || (i.categorie ?? "").toLowerCase().includes(s))
+      .filter((i) => !s || searchKey(i.nom).includes(s) || searchKey(i.categorie ?? "").includes(s))
       .sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
   }, [ingredients.list, search, scope, me.id]);
 

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, Zap } from "lucide-react";
 import { api } from "../api/client";
@@ -27,6 +27,7 @@ export function copyOf(log: MealLog, date: string, moment: Moment): MealLogCreat
   };
 }
 
+const foodKey = (l: MealLog) => `${l.recipe_id ? "r" : "i"}${l.recipe_id ?? l.ingredient_id}`;
 const habitKey = (l: MealLog) => `${l.recipe_id ? "r" : "i"}${l.recipe_id ?? l.ingredient_id}-${l.quantite}-${l.type_mesure}`;
 
 /** Ajoute un ou plusieurs repas d'un coup (frigo mis à jour pour chacun). */
@@ -44,12 +45,14 @@ export function useAddMeals() {
       return { count: payloads.length, fridge };
     },
     onSuccess: ({ count, fridge }) => {
-      queryClient.invalidateQueries({ queryKey: ["meal_logs"] });
-      queryClient.invalidateQueries({ queryKey: ["fridge"] });
-      queryClient.invalidateQueries({ queryKey: ["fridge_history"] });
       toast(`${count > 1 ? `${count} aliments ajoutés` : "Repas ajouté"} !${fridge.length ? ` 🧊 Retiré du frigo : ${fridge.join(", ")}` : ""}`);
     },
     onError: (e) => toast(e.message, "error"),
+    // Même après une erreur : une partie a pu être ajoutée. Les boutons restent bloqués jusqu'à la relecture,
+    // pour qu'un second appui ne recopie pas ce qui vient d'être noté
+    onSettled: () => Promise.all(
+      [["meal_logs"], ["fridge"], ["fridge_history"]].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+    ),
   });
 }
 
@@ -60,11 +63,18 @@ export default function QuickMeals({ date, moment }: { date: string; moment: Mom
   const recipes = useRecipes();
   const fridge = useFridge();
   const add = useAddMeals();
+  // Verrou immédiat : le bouton ne se grise qu'à l'affichage suivant, un double appui rapide passerait avant
+  const busy = useRef(false);
+  function addOnce(payloads: MealLogCreate[]) {
+    if (busy.current) return;
+    busy.current = true;
+    add.mutate(payloads, { onSettled: () => { busy.current = false; } });
+  }
   // Une recette se mange à partir d'un plat préparé : sans plat au frigo, pas de raccourci
   const dishRecipes = useMemo(() => new Set((fridge.data ?? []).flatMap((f) => (f.recipe_id ? [f.recipe_id] : []))), [fridge.data]);
   const available = (l: MealLog) => !l.recipe_id || dishRecipes.has(l.recipe_id);
 
-  const { yesterday, habits, today } = useMemo(() => {
+  const { yesterday, toCopy, habits, today } = useMemo(() => {
     const logs = all.data ?? [];
     const hier = addDays(date, -1);
     const since = addDays(date, -HABIT_DAYS);
@@ -75,9 +85,18 @@ export default function QuickMeals({ date, moment }: { date: string; moment: Mom
       const e = counts.get(k);
       if (e) { e.n++; if (l.date > e.log.date) e.log = l; } else counts.set(k, { log: l, n: 1 });
     }
-    const todayKeys = new Set(logs.filter((l) => l.date === date && l.moment === moment).map(habitKey));
+    const noted = logs.filter((l) => l.date === date && l.moment === moment);
+    const todayKeys = new Set(noted.map(habitKey));
+    // Déjà noté aujourd'hui, même dans une autre quantité : pas recopié (mangé deux fois hier : une seule copie en moins)
+    const already = noted.map(foodKey);
+    const yesterday = logs.filter((l) => l.date === hier && l.moment === moment);
     return {
-      yesterday: logs.filter((l) => l.date === hier && l.moment === moment),
+      yesterday,
+      toCopy: yesterday.filter((l) => {
+        const i = already.indexOf(foodKey(l));
+        if (i >= 0) already.splice(i, 1);
+        return i < 0;
+      }),
       habits: [...counts.values()].filter((e) => e.n >= 2).sort((a, b) => b.n - a.n).slice(0, HABIT_MAX),
       today: todayKeys,
     };
@@ -85,10 +104,9 @@ export default function QuickMeals({ date, moment }: { date: string; moment: Mom
 
   if (!yesterday.length && !habits.length) return null;
   const label = (l: MealLog) => describeLog(l, ingredients.byId, recipes.byId);
-  // Déjà noté aujourd'hui comme hier : pas de doublon possible
-  const sameAsYesterday = yesterday.length > 0 && yesterday.every((l) => today.has(habitKey(l)));
-  const copyable = yesterday.filter(available);
-  const missing = yesterday.filter((l) => !available(l));
+  const sameAsYesterday = yesterday.length > 0 && !toCopy.length;
+  const copyable = toCopy.filter(available);
+  const missing = toCopy.filter((l) => !available(l));
 
   return (
     <Card title={<span className="inline-flex items-center gap-1.5"><Zap className="h-4 w-4 text-amber-500" /> Raccourcis · {MOMENT_LABELS[moment]}</span>}>
@@ -107,12 +125,13 @@ export default function QuickMeals({ date, moment }: { date: string; moment: Mom
             type="button"
             className="flex w-full items-start gap-3 rounded-xl border border-brand-100 bg-brand-50/60 px-3 py-2 text-left text-sm hover:bg-brand-50 disabled:opacity-50"
             disabled={add.isPending || !copyable.length}
-            onClick={() => add.mutate(copyable.map((l) => copyOf(l, date, moment)))}
+            onClick={() => addOnce(copyable.map((l) => copyOf(l, date, moment)))}
           >
             <Copy className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
             <span className="min-w-0">
               <span className="block font-medium text-slate-900">
                 Comme hier : {MOMENT_HIER[moment]} · {copyable.length} aliment{copyable.length > 1 ? "s" : ""}
+                {toCopy.length < yesterday.length && " (le reste est déjà noté)"}
               </span>
               <span className="block truncate text-xs text-slate-500">{copyable.map(label).join(" · ")}</span>
               {missing.length > 0 && (
@@ -136,7 +155,7 @@ export default function QuickMeals({ date, moment }: { date: string; moment: Mom
                     type="button"
                     title={ok ? `${n} fois sur ${HABIT_DAYS} jours` : "Pas de plat préparé au frigo"}
                     disabled={add.isPending || !ok}
-                    onClick={() => add.mutate([copyOf(log, date, moment)])}
+                    onClick={() => addOnce([copyOf(log, date, moment)])}
                     className={`rounded-full border px-3 py-1 text-sm transition disabled:opacity-50 ${
                       done ? "border-slate-200 bg-slate-50 text-slate-400" : "border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50"
                     }`}

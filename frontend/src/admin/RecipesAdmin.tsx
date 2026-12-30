@@ -10,6 +10,7 @@ import Modal from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { Card, ConfirmButton, Empty, Field, Segmented, Spinner, Stat } from "../components/ui";
 import { fmt, recipeMacros } from "../lib/nutrition";
+import { searchKey } from "../lib/text";
 import { parseNum, useInvalidateCatalog } from "./catalog";
 import { OwnerBadges, ScopeFilter, addedText, canEditItem, inScope, type CatalogMode, type CatalogScope } from "./CatalogBits";
 
@@ -38,10 +39,10 @@ export default function RecipesAdmin({ mode = "admin" }: { mode?: CatalogMode })
   const [scope, setScope] = useState<CatalogScope>("miens");
 
   const rows = useMemo(() => {
-    const s = search.trim().toLowerCase();
+    const s = searchKey(search);
     return recipes.list
       .filter((r) => inScope(r, scope, me.id))
-      .filter((r) => !s || r.nom.toLowerCase().includes(s) || (r.categorie ?? "").toLowerCase().includes(s))
+      .filter((r) => !s || searchKey(r.nom).includes(s) || searchKey(r.categorie ?? "").includes(s))
       .sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
   }, [recipes.list, search, scope, me.id]);
 

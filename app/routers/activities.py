@@ -12,7 +12,8 @@ from app import garmin_auto, garmin_laps
 from app.push_service import now_local
 from app.garmin_body import recompute_body_fitness
 from app.garmin_service import (
-    MAX_HISTORY_DAYS, GarminSessionExpired, activity_details, login_with_tokens, recompute_days, run_sync, save_tokens,
+    MAX_HISTORY_DAYS, GarminSessionExpired, GarminUnavailable, activity_details, login_with_tokens, recompute_days, run_sync, save_tokens,
+    unavailable_http,
 )
 
 router = APIRouter(tags=["activities"], dependencies=[Depends(get_principal)])
@@ -125,6 +126,8 @@ def fetch_activity_laps(id: int, principal: Principal = Depends(get_principal), 
         api = login_with_tokens(user, db)
     except GarminSessionExpired:
         raise HTTPException(status_code=401, detail="SESSION_GARMIN_EXPIREE")
+    except GarminUnavailable as e:
+        raise unavailable_http(e)
     try:
         garmin_laps.store_laps(db, activity, api)
     except Exception as e:
@@ -303,6 +306,8 @@ def _garmin_login(user: User, credentials: GarminCredentials, db: Session):
             return login_with_tokens(user, db)
         except GarminSessionExpired:
             raise HTTPException(status_code=401, detail="SESSION_GARMIN_EXPIREE")
+        except GarminUnavailable as e:
+            raise unavailable_http(e)
 
     if not credentials.email or not credentials.password:
         raise HTTPException(status_code=400, detail="Email et mot de passe requis")

@@ -432,6 +432,14 @@ class ChangePassword(BaseModel):
     old_password: str
     new_password: str
 
+class PasswordCodeRequest(BaseModel):
+    email: str = Field(max_length=255)
+
+class PasswordReset(BaseModel):
+    email: str = Field(max_length=255)
+    code: str = Field(max_length=20)
+    new_password: str
+
 
 # --- Plat préparé ---
 
@@ -541,6 +549,7 @@ class ReceiptText(BaseModel):
 
 class ReceiptLine(BaseModel):
     libelle: str
+    reference: str | None = None          # référence chez le marchand (La Fourche)
     nombre: int
     poids_g: float | None = None
     total: float
@@ -564,19 +573,25 @@ class ReceiptAnalysis(BaseModel):
     nb_articles: int | None = None
     nb_lus: int
     complet: bool | None = None
+    non_lus: list[str] = []               # références vues sur la facture, mais dont la ligne n'a pas pu être lue
     empreinte: str
     deja_ajoute_le: datetime_type | None = None
     articles: list[ReceiptLine]
 
 class ReceiptImportLine(BaseModel):
     libelle: str = Field(min_length=1, max_length=120)
-    action: Literal["ajouter", "ignorer"]
+    reference: str | None = Field(default=None, max_length=40)
+    action: Literal["ajouter", "ignorer", "passer"]
     ingredient_id: int | None = None
     quantite: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)          # total, g / ml
     quantite_article: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)  # à retenir pour ce nom
     prix: float | None = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
     prix_unite: Literal["article", "kg"] = "article"
     date_peremption: date_type | None = None
+    # Pour relire le ticket plus tard
+    nombre: float | None = Field(default=None, ge=0, le=10_000, allow_inf_nan=False)
+    poids_g: float | None = Field(default=None, ge=0, le=1_000_000, allow_inf_nan=False)
+    total: float | None = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
 
 class ReceiptImport(BaseModel):
     enseigne: str = Field(default="", max_length=60)
@@ -585,6 +600,34 @@ class ReceiptImport(BaseModel):
     empreinte: str = Field(min_length=64, max_length=64)
     forcer: bool = False                  # ticket déjà ajouté : l'ajouter quand même
     articles: list[ReceiptImportLine] = Field(max_length=200)
+
+class ReceiptSummary(BaseModel):
+    """Ticket déjà ajouté, dans la liste des anciens tickets."""
+    id: int
+    created_at: datetime_type | None = None
+    enseigne: str | None = None
+    date: date_type | None = None
+    total: float | None = None
+
+    model_config = {"from_attributes": True}
+
+class ReceiptItemRead(BaseModel):
+    libelle: str
+    reference: str | None = None
+    nombre: float | None = None
+    poids_g: float | None = None
+    prix: float | None = None
+    prix_unite: str | None = None
+    total: float | None = None
+    action: str                           # ajouter, ignorer, passer
+    ingredient_id: int | None = None
+    quantite: float | None = None         # mise au frigo (g / ml)
+
+    model_config = {"from_attributes": True}
+
+class ReceiptRead(ReceiptSummary):
+    articles: list[ReceiptItemRead]
+    partiel: bool = False                 # ajouté avant que le détail soit gardé : retrouvé d'après le frigo, sans les prix
 
 class ReceiptDraftLineIn(BaseModel):
     position: int = Field(ge=0)
@@ -620,6 +663,7 @@ class ReceiptProductRead(BaseModel):
     id: int
     enseigne: str
     libelle: str
+    reference: str | None = None
     ingredient_id: int | None = None
     ignore: bool
     quantite: float | None = None
@@ -690,6 +734,8 @@ class TaskRead(TaskBase):
     created_at: datetime_type | None = None
     updated_at: datetime_type | None = None
     par_coach: bool = False
+    # Séance déjà envoyée à Garmin et modifiée : a_jour, retiree, plus_tard (à la prochaine synchro) ; vide : rien à y changer
+    montre: Literal["a_jour", "retiree", "plus_tard"] | None = None
     model_config = {"from_attributes": True}
 
 

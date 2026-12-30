@@ -1,7 +1,8 @@
 """Ticket de caisse : lecture du texte (PDF ou copié-collé) et rapprochement avec le catalogue, sans IA.
 
 Mis au point sur les tickets Intermarché (« LIBELLE  3,17 EUR A », « 0,682 kg X 4,99EURO/kg  3,40 EUR A »),
-avec assez de souplesse pour les autres enseignes au format proche. Le texte du ticket n'est jamais enregistré."""
+avec assez de souplesse pour les autres enseignes au format proche, et sur les factures La Fourche (un tableau avec
+une référence par produit). Le texte du ticket n'est jamais enregistré."""
 import base64
 import binascii
 import hashlib
@@ -72,6 +73,7 @@ ENSEIGNES = {
     "intermarche": "Intermarché", "carrefour": "Carrefour", "leclerc": "E.Leclerc", "auchan": "Auchan", "lidl": "Lidl",
     "aldi": "Aldi", "monoprix": "Monoprix", "casino": "Casino", "franprix": "Franprix", "biocoop": "Biocoop",
     "super u": "U", "hyper u": "U", "u express": "U", "netto": "Netto", "picard": "Picard", "naturalia": "Naturalia",
+    "la fourche": "La Fourche",
 }
 
 
@@ -129,10 +131,80 @@ def label_size(label: str) -> tuple[float, str] | None:
     return (qty, unit) if 20 <= qty <= 20000 else None
 
 
+# --- Facture La Fourche ---
+# « 4-LAF-231 Protéines de soja … 4 3,88 € 5,5 % 16,40 € 0,00 € 16,40 € » : référence, nom (parfois sur plusieurs lignes),
+# quantité, prix HT, TVA, total TTC, remise, montant payé
+
+_REFERENCE = re.compile(r"(?<![\w-])(\d-[A-Z]{3}-\d{3})(?!\d)")
+_AMOUNT = r"(-?\d+[.,]\d{2})\s*€"
+_INVOICE_ROW = re.compile(
+    rf"\s*(?P<nom>.+?)\s*(?P<nb>\d{{1,3}})\s+{_AMOUNT}\s*(?P<tva>\d{{1,2}}(?:[.,]\d+)?)\s*%\s*{_AMOUNT}\s*(?:{_AMOUNT}\s*)?{_AMOUNT}", re.S)
+_INVOICE_TOTAL = re.compile(r"(?:total\s+ttc|net\s+[aà]\s+payer|total\s+[aà]\s+payer|total\s+de\s+la\s+commande)\s*:?\s*(-?\d+[.,]\d{2})\s*€", re.I)
+_ORDER_PAGE = re.compile(r"^Qt[ée]\s*:\s*\d+$", re.I)
+
+
+def _parse_invoice(lines: list[str], today: date) -> dict | None:
+    """Facture La Fourche ; None si le texte n'en est pas une."""
+    text = "\n".join(lines)
+    refs = list(_REFERENCE.finditer(text))
+    if not refs:
+        if any(_ORDER_PAGE.match(l) for l in lines):
+            raise ReceiptError("C'est la page de la commande : copie plutôt la facture, elle donne la référence de chaque produit")
+        return None
+    raw, remises, unread = [], 0.0, []
+    for m, following in zip(refs, refs[1:] + [None]):
+        row = _INVOICE_ROW.match(text[m.end():following.start() if following else len(text)])
+        if not row:
+            unread.append(m.group(1))
+            continue
+        total, nombre = _num(row.group(row.re.groups)), max(1, int(row.group("nb")))
+        if total < 0:
+            remises += total
+            continue
+        raw.append({"libelle": clean_label(row.group("nom")), "reference": m.group(1), "nombre": nombre, "poids_g": None, "total": total,
+                    "tva": _num(row.group("tva")), "prix": round(total / nombre, 2), "prix_unite": "article"})
+    if not raw:
+        if len(refs) < 3 and "fourche" not in norm(text):
+            return None   # une référence isolée dans un ticket ordinaire
+        raise ReceiptError("Facture La Fourche reconnue, mais ses lignes sont illisibles : copie tout le tableau, avec les prix")
+    total = _INVOICE_TOTAL.search(text)
+    return _summary(raw, remises, "La Fourche", *_date(lines, today), _num(total.group(1)) if total else None, None, unread)
+
+
+def _summary(raw: list[dict], remises: float, enseigne: str | None, jour: date | None, heure: str | None,
+             total: float | None, nb: int | None, unread: list[str]) -> dict:
+    """Résultat commun aux tickets et aux factures : articles identiques regroupés, et contrôle du total."""
+    articles: dict[tuple, dict] = {}
+    for a in raw:
+        key = (a["reference"], a["libelle"], a["prix"], a["prix_unite"])
+        if key in articles:
+            g = articles[key]
+            g["nombre"] += a["nombre"]
+            g["total"] = round(g["total"] + a["total"], 2)
+            if a["poids_g"]:
+                g["poids_g"] += a["poids_g"]
+        else:
+            size = label_size(a["libelle"])
+            articles[key] = {**a, "taille": size[0] if size else None, "taille_unite": size[1] if size else None}
+    somme = round(sum(a["total"] for a in raw) + remises, 2)
+    lu = sum(a["nombre"] for a in raw)
+    stamp = "|".join([str(jour), str(heure), str(total)] + sorted(f"{a['libelle']}:{a['total']}" for a in raw))
+    return {
+        "enseigne": enseigne, "date": jour, "total": total, "somme": somme, "remises": round(remises, 2),
+        "nb_articles": nb, "nb_lus": lu, "non_lus": unread,
+        # Le contrôle ne vaut que si le ticket donne son total
+        "complet": None if total is None else abs(somme - total) < 0.011 and (nb is None or nb == lu),
+        "empreinte": hashlib.sha256(stamp.encode()).hexdigest(),
+        "articles": list(articles.values()),
+    }
+
+
 def parse(text: str, today: date) -> dict:
     """Articles, magasin, date et total. Les articles identiques sont regroupés."""
     lines = [l.replace(" ", " ").replace(" ", " ").strip() for l in (text or "")[:MAX_TEXT].splitlines()]
     lines = [l for l in lines if l]
+    if (invoice := _parse_invoice(lines, today)):
+        return invoice
     raw, remises, ended = [], 0.0, False
     pending: str | None = None      # nom dont le prix est sur la ligne suivante
     weight: tuple | None = None     # pesée ou quantité dont le total est sur la ligne suivante
@@ -145,7 +217,7 @@ def parse(text: str, today: date) -> dict:
             return
         if not re.search(r"[A-Z]{2}", label):
             return
-        raw.append({"libelle": label, "nombre": nombre, "poids_g": poids, "total": total, "code": (code or "").upper() or None,
+        raw.append({"libelle": label, "reference": None, "nombre": nombre, "poids_g": poids, "total": total, "code": (code or "").upper() or None,
                     "prix": round(unitaire if unitaire is not None else total / nombre, 2), "prix_unite": "kg" if poids else "article"})
 
     for line in lines:
@@ -189,32 +261,9 @@ def parse(text: str, today: date) -> dict:
     taux = {m.group(1).upper(): _num(m.group(2)) for l in lines if (m := _TVA.match(l))}
     total = next((_num(m.group(1)) for l in lines if (m := _TOTAL.search(l))), None)
     nb = next((int(next(g for g in m.groups() if g)) for l in lines if (m := _NB.search(l))), None)
-    jour, heure = _date(lines, today)
-
-    articles: dict[tuple, dict] = {}
     for a in raw:
-        key = (a["libelle"], a["prix"], a["prix_unite"])
-        if key in articles:
-            g = articles[key]
-            g["nombre"] += a["nombre"]
-            g["total"] = round(g["total"] + a["total"], 2)
-            if a["poids_g"]:
-                g["poids_g"] += a["poids_g"]
-        else:
-            size = label_size(a["libelle"])
-            articles[key] = {**a, "tva": taux.get(a["code"]) if a["code"] else None,
-                             "taille": size[0] if size else None, "taille_unite": size[1] if size else None}
-    somme = round(sum(a["total"] for a in raw) + remises, 2)
-    lu = sum(a["nombre"] for a in raw)
-    stamp = "|".join([str(jour), str(heure), str(total)] + sorted(f"{a['libelle']}:{a['total']}" for a in raw))
-    return {
-        "enseigne": _enseigne(lines), "date": jour, "total": total, "somme": somme, "remises": round(remises, 2),
-        "nb_articles": nb, "nb_lus": lu,
-        # Le contrôle ne vaut que si le ticket donne son total
-        "complet": None if total is None else abs(somme - total) < 0.011 and (nb is None or nb == lu),
-        "empreinte": hashlib.sha256(stamp.encode()).hexdigest(),
-        "articles": list(articles.values()),
-    }
+        a["tva"] = taux.get(a["code"]) if a["code"] else None
+    return _summary(raw, remises, _enseigne(lines), *_date(lines, today), total, nb, [])
 
 
 # --- Rapprochement avec le catalogue ---

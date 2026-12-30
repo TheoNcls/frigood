@@ -57,11 +57,47 @@ export async function enablePush(userId: number): Promise<void> {
     throw new Error(`Ce navigateur n'a pas pu s'abonner aux notifications (${e instanceof Error ? e.message : e})`);
   }
   await api(`/users/${userId}/push/subscriptions`, { method: "POST", body: sub.toJSON() });
+  remember(userId);
 }
 
 export async function disablePush(userId: number): Promise<void> {
+  remember(null);
+  await stopPush(userId);
+}
+
+/** Cet appareil ne reçoit plus rien (déconnexion). `userId` vide : session déjà refusée, seul le navigateur est désabonné
+ *  et le serveur l'apprend à son prochain envoi. */
+export async function stopPush(userId: number | null): Promise<void> {
   const sub = await currentSubscription();
   if (!sub) return;
-  await api(`/users/${userId}/push/unsubscribe`, { method: "POST", body: { endpoint: sub.endpoint } }).catch(() => {});
-  await sub.unsubscribe();
+  await Promise.allSettled([
+    userId ? api(`/users/${userId}/push/unsubscribe`, { method: "POST", body: { endpoint: sub.endpoint } }) : null,
+    sub.unsubscribe(),
+  ]);
+}
+
+/** À la connexion : les notifications reviennent si cette personne les avait activées sur cet appareil. */
+export async function restorePush(userId: number): Promise<void> {
+  if (!pushSupported()) return;
+  if (await currentSubscription() || (remembered() === String(userId) && Notification.permission === "granted")) await enablePush(userId);
+}
+
+// Compte pour lequel les notifications ont été activées sur cet appareil
+const PUSH_USER_KEY = "frigood_push_user";
+
+function remember(userId: number | null) {
+  try {
+    if (userId) localStorage.setItem(PUSH_USER_KEY, String(userId));
+    else localStorage.removeItem(PUSH_USER_KEY);
+  } catch {
+    // stockage indisponible : à réactiver à la main après une déconnexion
+  }
+}
+
+function remembered(): string | null {
+  try {
+    return localStorage.getItem(PUSH_USER_KEY);
+  } catch {
+    return null;
+  }
 }

@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 import { Bell, BellOff, LogOut, Pencil, Plus, Send, Sparkles, X } from "lucide-react";
 import { currentSubscription, disablePush, enablePush, isIOS, isStandalone, pushSupported } from "../lib/push";
 import { api } from "../api/client";
-import type { NutrimentSuivi, RegimeAlimentaire, User } from "../api/types";
+import type { AuthResponse, NutrimentSuivi, RegimeAlimentaire, User } from "../api/types";
 import { useNutriments } from "../api/queries";
 import { nutrientReference } from "../lib/nutrients";
 import { useAuth, useCurrentUser } from "../auth/AuthContext";
@@ -14,12 +14,13 @@ import { fmt } from "../lib/nutrition";
 import { todayISO } from "../lib/dates";
 import { CoachText } from "../components/Coach";
 import CopyPromptButton from "../components/CopyPrompt";
+import PasswordByCode, { usePasswordByCode } from "../components/PasswordByCode";
 import { GarminSettingsCard } from "../components/Garmin";
 import { WeighInsCard, useLatestWeight } from "../components/Body";
 import { Card, Field, PageHeader, Spinner } from "../components/ui";
 
 function numOrNull(v: string): number | null {
-  const n = parseFloat(v);
+  const n = parseFloat(v.replace(",", "."));
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
@@ -47,7 +48,13 @@ export default function Profile() {
 /** Déconnexion : sur téléphone, le menu du bas n'a pas de bouton pour ça. */
 function LogoutCard() {
   const user = useCurrentUser();
-  const { logout } = useAuth();
+  const { logout, adoptSession } = useAuth();
+  const toast = useToast();
+  const others = useMutation({
+    mutationFn: () => api<AuthResponse>(`/users/${user.id}/logout_others`, { method: "POST" }),
+    onSuccess: (res) => { adoptSession(res); toast("Tes autres appareils sont déconnectés"); },
+    onError: (e) => toast(e.message, "error"),
+  });
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -58,6 +65,14 @@ function LogoutCard() {
           <LogOut className="h-4 w-4" /> Se déconnecter
         </button>
       </div>
+      <button
+        type="button"
+        className="btn-ghost mt-2 -ml-2 text-xs"
+        disabled={others.isPending}
+        onClick={() => window.confirm("Déconnecter Frigood sur tous tes autres appareils ? Celui-ci reste connecté.") && others.mutate()}
+      >
+        Déconnecter mes autres appareils
+      </button>
     </Card>
   );
 }
@@ -807,14 +822,21 @@ function NotificationsSetting() {
 function PasswordForm() {
   const user = useCurrentUser();
   const toast = useToast();
+  const { adoptSession } = useAuth();
+  const canReset = usePasswordByCode();
+  const [byCode, setByCode] = useState(false);
   const [f, setF] = useState({ old: "", next: "", confirm: "" });
 
   const change = useMutation({
-    mutationFn: () => api(`/users/${user.id}/change_password`, {
+    mutationFn: () => api<AuthResponse>(`/users/${user.id}/change_password`, {
       method: "POST",
       body: { old_password: f.old, new_password: f.next },
     }),
-    onSuccess: () => { toast("Mot de passe changé !"); setF({ old: "", next: "", confirm: "" }); },
+    onSuccess: (res) => {
+      adoptSession(res);
+      toast("Mot de passe changé ! Tes autres appareils sont déconnectés");
+      setF({ old: "", next: "", confirm: "" });
+    },
     onError: (e) => toast(e.message, "error"),
   });
 
@@ -824,6 +846,13 @@ function PasswordForm() {
     change.mutate();
   }
 
+  if (byCode) {
+    return (
+      <Card title="Changer de mot de passe">
+        <PasswordByCode initialEmail={user.email} locked onClose={() => setByCode(false)} />
+      </Card>
+    );
+  }
   return (
     <Card title="Changer de mot de passe">
       <form className="space-y-3" onSubmit={submit}>
@@ -836,7 +865,11 @@ function PasswordForm() {
         <Field label="Confirmer le nouveau mot de passe">
           <input className="input" type="password" required autoComplete="new-password" value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} />
         </Field>
-        <button type="submit" className="btn-secondary" disabled={change.isPending}>Changer</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" className="btn-secondary" disabled={change.isPending}>Changer</button>
+          {canReset && <button type="button" className="btn-ghost" onClick={() => setByCode(true)}>Je l'ai oublié : recevoir un code par mail</button>}
+        </div>
+        <p className="text-xs text-slate-500">Tes autres appareils seront déconnectés. Après 5 erreurs, il faut attendre 15 minutes.</p>
       </form>
     </Card>
   );
