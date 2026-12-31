@@ -291,7 +291,12 @@ export interface ActivityTotal {
 export interface ActivityTotals {
   semaines: (ActivityTotal & { debut: string })[];
   annee: ActivityTotal & { annee: number };
-  types: { id: number; nom: string; nombre: number }[];
+  /** Tous les sports pratiqués (dans l'année choisie), même ceux qui ne sont pas affichés */
+  types: { id: number; nom: string; nombre: number; endurance: boolean }[];
+  /** Faux : aucun sport d'endurance, toutes années confondues (tout est alors affiché d'office) */
+  a_endurance: boolean;
+  /** Toutes les activités, tous sports confondus */
+  total: number;
   /** Années avec des activités, la plus récente d'abord */
   annees: { annee: number; nombre: number }[];
 }

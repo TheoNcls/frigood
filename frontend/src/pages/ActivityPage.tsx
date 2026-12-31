@@ -159,6 +159,7 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, passage
 }) {
   const cursor = useMemo(createCursor, []);
   const [picked, setPicked] = useState<number | null>(null);
+  const [zoom, setZoom] = useState<Run | null>(null);   // partie des courbes affichée, montrée aussi sur la carte
   const foot = isOnFoot(typeKey);
   const mountain = ["trail", "hiking", "ski", "mountain"].some((k) => typeKey.includes(k));
   const distance = useMemo(() => axis(points.d), [points]);
@@ -183,8 +184,8 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, passage
           </span>
         </div>
       )}
-      <TrackMap points={points} cursor={cursor} highlight={highlight} runs={runs} onFoot={foot} mountain={mountain} zones={zones} />
-      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} /></Card>
+      <TrackMap points={points} cursor={cursor} highlight={highlight ?? zoom} runs={runs} onFoot={foot} mountain={mountain} zones={zones} />
+      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} onZoom={setZoom} /></Card>
       {splits && table && splits.tranches.length > 1 && (
         <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} picked={picked} onPick={setPicked}
           onStep={(s) => { setStep(s); setPicked(null); store(stepKey(foot), String(s)); }} />

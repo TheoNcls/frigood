@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Map as MapIcon, Trophy } from "lucide-react";
+import { Check, Map as MapIcon, Trophy } from "lucide-react";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { ActivityFeedItem, ActivityTotals } from "../api/types";
@@ -13,28 +13,34 @@ import { activityLabel, duration, pace, sportIcon } from "../lib/activity";
 import { addDays, formatShort, parseISODate } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
 
+const ENDURANCE = "endurance";
+const ALL = "tout";
 const PAGE = 20;
 const BATCH = 10;   // même limite que le serveur
 
 /** Onglet Activité : volume par semaine, puis toutes les activités avec l'aperçu de leur parcours. */
 export default function Activities() {
   const user = useCurrentUser();
-  // Le sport choisi est dans l'adresse : gardé en revenant d'une sortie
+  // Les sports choisis sont dans l'adresse : gardés en revenant d'une sortie. Rien : les sports d'endurance
   const [params, setParams] = useSearchParams();
-  const typeId = Number(params.get("sport")) || undefined;
+  const asked = params.get("sport") ?? "";
+  const picked = asked === ALL ? [] : asked.split(",").map(Number).filter((n) => n > 0);
+  const mode = picked.length ? "choix" : asked === ALL ? ALL : ENDURANCE;
+  const sports = mode === "choix" ? picked.join(",") : mode === ALL ? undefined : ENDURANCE;
   const year = Number(params.get("annee")) || undefined;
-  const choose = (sport?: number, annee?: number) =>
-    setParams({ ...(sport ? { sport: String(sport) } : {}), ...(annee ? { annee: String(annee) } : {}) }, { replace: true });
+  const choose = (sport: string, annee?: number) =>
+    setParams({ ...(sport ? { sport } : {}), ...(annee ? { annee: String(annee) } : {}) }, { replace: true });
+  const toggle = (id: number) => choose((picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id]).join(","), year);
 
   const totals = useQuery({
-    queryKey: ["activities", "totals", user.id, typeId, year],
-    queryFn: () => api<ActivityTotals>(`/users/${user.id}/activities/totals`, { query: { type_id: typeId, annee: year } }),
+    queryKey: ["activities", "totals", user.id, sports, year],
+    queryFn: () => api<ActivityTotals>(`/users/${user.id}/activities/totals`, { query: { sports, annee: year } }),
     placeholderData: keepPreviousData,
   });
   const feed = useInfiniteQuery({
-    queryKey: ["activities", "feed", user.id, typeId, year],
+    queryKey: ["activities", "feed", user.id, sports, year],
     queryFn: ({ pageParam }) => api<{ total: number; activites: ActivityFeedItem[] }>(`/users/${user.id}/activities/feed`,
-      { query: { type_id: typeId, annee: year, offset: pageParam, limit: PAGE } }),
+      { query: { sports, annee: year, offset: pageParam, limit: PAGE } }),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const n = pages.reduce((s, p) => s + p.activites.length, 0);
@@ -49,32 +55,21 @@ export default function Activities() {
         action={<Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>} />
 
       {((totals.data?.annees.length ?? 0) > 1 || year) && (
-        <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(typeId, Number(e.target.value) || undefined)}>
+        <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(asked, Number(e.target.value) || undefined)}>
           <option value="">Toutes les années</option>
           {totals.data?.annees.map((a) => <option key={a.annee} value={a.annee}>{a.annee} ({a.nombre})</option>)}
         </select>
       )}
 
-      {((totals.data?.types.length ?? 0) > 1 || typeId) && (
-        <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-          <div className="flex gap-2 pb-1" role="group" aria-label="Sport">
-            {[{ id: undefined, nom: "Tous", nombre: null }, ...totals.data!.types].map((t) => (
-              <button key={t.id ?? "tous"} type="button" aria-pressed={t.id === typeId}
-                className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-sm font-medium transition ${
-                  t.id === typeId ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
-                onClick={() => choose(t.id, year)}>
-                {t.nom}{t.nombre !== null && <span className={t.id === typeId ? "text-white/80" : "text-slate-400"}> {t.nombre}</span>}
-              </button>
-            ))}
-          </div>
-        </div>
+      {totals.data && (totals.data.types.length > 1 || asked) && (
+        <SportChips totals={totals.data} mode={mode === ENDURANCE && !totals.data.a_endurance ? ALL : mode} picked={picked} onMode={(m) => choose(m === ALL ? ALL : "", year)} onToggle={toggle} />
       )}
 
       {totals.data && totals.data.types.length > 0 && (year ? <YearTotal total={totals.data.annee} stale={totals.isPlaceholderData} />
         : <Volume totals={totals.data} stale={totals.isPlaceholderData} />)}
 
       {feed.isLoading ? <Spinner /> : feed.error ? <ErrorMessage error={feed.error} /> : !items.length ? (
-        <Card><Empty>Aucune activité. Connecte Garmin dans le Profil, ou ajoute une activité depuis l'Agenda.</Empty></Card>
+        <Card><Empty>{totals.data?.total || year ? "Aucune activité avec ce choix." : "Aucune activité. Connecte Garmin dans le Profil, ou ajoute une activité depuis l'Agenda."}</Empty></Card>
       ) : (
         <>
           <MissingTracks items={items} connected={user.garmin_connected} />
@@ -88,6 +83,39 @@ export default function Activities() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** Endurance, tout, ou un ou plusieurs sports au choix : chaque appui ajoute ou enlève un sport. */
+function SportChips({ totals, mode, picked, onMode, onToggle }: {
+  totals: ActivityTotals;
+  mode: string;
+  picked: number[];
+  onMode: (mode: typeof ALL | typeof ENDURANCE) => void;
+  onToggle: (id: number) => void;
+}) {
+  const endurance = totals.types.filter((t) => t.endurance).reduce((n, t) => n + t.nombre, 0);
+  const chip = (on: boolean, light = false) => `shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-sm font-medium transition ${
+    on ? "border-brand-600 bg-brand-600 text-white" : light ? "border-brand-500/50 bg-brand-50 text-brand-700 hover:bg-brand-100" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`;
+  const count = (on: boolean, n: number) => <span className={on ? "text-white/80" : "opacity-60"}> {n}</span>;
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+      <div className="flex gap-2 pb-1 sm:flex-wrap" role="group" aria-label="Sports : un ou plusieurs">
+        {totals.a_endurance && (
+          <button type="button" aria-pressed={mode === ENDURANCE} className={chip(mode === ENDURANCE)} onClick={() => onMode(ENDURANCE)}>Endurance{count(mode === ENDURANCE, endurance)}</button>
+        )}
+        <button type="button" aria-pressed={mode === ALL} className={chip(mode === ALL)} onClick={() => onMode(ALL)}>Tout{count(mode === ALL, totals.total)}</button>
+        <span className="my-1 w-px shrink-0 bg-slate-300" aria-hidden />
+        {totals.types.map((t) => {
+          const on = picked.includes(t.id);
+          return (
+            <button key={t.id} type="button" aria-pressed={on} className={chip(on, mode === ENDURANCE && t.endurance)} onClick={() => onToggle(t.id)}>
+              {on && <Check className="-ml-0.5 mr-1 inline h-3.5 w-3.5" />}{t.nom}{count(on, t.nombre)}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

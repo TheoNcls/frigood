@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload, undefer
 
 from app.garmin_service import FASTEST_SPLITS
 from app.garmin_track import number
-from app.models import Activity, ActivityTrack, DailyStat, User
+from app.models import Activity, ActivityTrack, ActivityType, DailyStat, User
 from app.push_service import now_local
 
 SPORTS = {"course": "Course", "velo": "Vélo", "marche": "Marche et rando", "natation": "Natation"}
@@ -44,6 +44,21 @@ def sport_of(key: str | None) -> str | None:
     if any(w in key for w in ("running", "trail", "track")):
         return "course"
     return None
+
+
+# Sports d'endurance : affichés d'office dans l'onglet Activité. Ni remontées mécaniques ni moteur, qui faussent le dénivelé
+ENDURANCE = ("running", "_run", "cycling", "biking", "bike", "ride", "cyclocross", "mtb", "walking", "hiking", "rucking", "mountaineering", "swim", "rowing", "kayak",
+             "paddl", "cross_country_ski", "skate_ski", "backcountry", "snow_shoe", "skating", "elliptical", "stair_climbing", "multi_sport", "triathlon", "duathlon")
+NOT_ENDURANCE = ("motor", "downhill", "resort")
+# Types ajoutés à la main, sans clé Garmin
+ENDURANCE_NAMES = ("course à pied", "course a pied", "footing", "jogging", "trail", "vélo", "velo", "vtt", "cyclisme", "gravel", "marche", "rando", "natation", "nage",
+                   "aviron", "rameur", "ski de fond", "raquettes", "alpinisme", "triathlon", "elliptique")
+
+
+def is_endurance(kind: ActivityType) -> bool:
+    if key := (kind.garmin_type_key or "").lower():
+        return any(w in key for w in ENDURANCE) and not any(w in key for w in NOT_ENDURANCE)
+    return any(w in kind.nom.lower() for w in ENDURANCE_NAMES)
 
 
 def read(activity: Activity) -> dict:

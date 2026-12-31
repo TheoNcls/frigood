@@ -126,6 +126,21 @@ export function axis(values: (number | null)[] | undefined): number[] | null {
   return out[out.length - 1] > 0 ? out : null;
 }
 
+const ZOOM_POINTS = 12;
+
+/** Partie d'un axe entre deux valeurs : ses points, et ses bornes exactes. `span` : largeur minimale. null : tout l'axe. */
+export function zoomTo(xs: number[], from: number, to: number, span: number): { part: Run; low: number; high: number } | null {
+  const total = xs[xs.length - 1];
+  const size = Math.max(to - from, Math.min(span, total));
+  if (size >= total * 0.98) return null;
+  // Au bord, la partie glisse sans rétrécir
+  const low = Math.min(Math.max(0, (from + to - size) / 2), total - size);
+  let a = nearestIndex(xs, low);
+  let b = nearestIndex(xs, low + size);
+  while (b - a < ZOOM_POINTS && (a > 0 || b < xs.length - 1)) { a = Math.max(0, a - 1); b = Math.min(xs.length - 1, b + 1); }
+  return a === 0 && b === xs.length - 1 ? null : { part: [a, b], low, high: low + size };
+}
+
 // Vitesse impossible à tenir dans ces sports. Les autres (ski, bateau…) ne sont pas vérifiés
 const TOO_FAST: [number, string[]][] = [
   [75, ["cycling", "biking", "ride", "bike"]],

@@ -217,10 +217,24 @@ def fetch_tracks(user_id: int, data: TrackBatch, principal: Principal = Depends(
     return {"recuperes": done, "restants": len(todo) - done}
 
 
+def _sport_filter(db: Session, user_id: int, sports: str | None) -> list:
+    """`sports` : « endurance », des numéros de types séparés par des virgules, ou rien pour tout voir."""
+    if not sports:
+        return []
+    if sports == "endurance":
+        kinds = db.query(ActivityType).filter(ActivityType.id.in_(db.query(Activity.activity_type_id).filter(Activity.user_id == user_id))).all()
+        ids = [k.id for k in kinds if sport_records.is_endurance(k)]
+        return [Activity.activity_type_id.in_(ids)] if ids else []   # que du renforcement, par exemple : tout
+    try:
+        return [Activity.activity_type_id.in_([int(i) for i in sports.split(",")])]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Sports inconnus")
+
+
 @router.get("/users/{user_id}/activities/feed", response_model=ActivityFeed)
 def activity_feed(
     user_id: int,
-    type_id: int | None = Query(default=None),
+    sports: str | None = Query(default=None, max_length=500),
     annee: int | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=50),
@@ -229,9 +243,7 @@ def activity_feed(
 ):
     """Activités par pages, avec l'aperçu du tracé quand il est déjà en base (aucun appel à Garmin)."""
     check_user_access(principal, user_id)
-    query = db.query(Activity).filter(Activity.user_id == user_id)
-    if type_id:
-        query = query.filter(Activity.activity_type_id == type_id)
+    query = db.query(Activity).filter(Activity.user_id == user_id, *_sport_filter(db, user_id, sports))
     if annee:
         query = query.filter(extract("year", Activity.date) == annee)
     # Le même jour : l'activité la plus tardive d'abord (les numéros Garmin augmentent avec le temps)
@@ -258,7 +270,7 @@ def activity_feed(
 @router.get("/users/{user_id}/activities/totals")
 def activity_totals(
     user_id: int,
-    type_id: int | None = Query(default=None),
+    sports: str | None = Query(default=None, max_length=500),
     annee: int | None = Query(default=None),
     semaines: int = Query(default=12, ge=1, le=53),
     principal: Principal = Depends(get_principal),
@@ -276,7 +288,7 @@ def activity_totals(
         n, km, minutes, climb = row or (0, 0, 0, 0)
         return {"nombre": n, "distance_km": round(km, 1), "duree_min": int(minutes), "denivele_m": round(climb)}
 
-    mine = [Activity.user_id == user_id] + ([Activity.activity_type_id == type_id] if type_id else [])
+    mine = [Activity.user_id == user_id, *_sport_filter(db, user_id, sports)]
     by_day = {d: row for d, *row in db.query(Activity.date, *sums).filter(*mine, Activity.date >= first, Activity.date <= today).group_by(Activity.date)}
     weeks = []
     for w in range(semaines):
@@ -286,9 +298,13 @@ def activity_totals(
     of_year = extract("year", Activity.date)
     year = db.query(*sums).filter(*mine, of_year == (annee or today.year), Activity.date <= today).one()
     years = db.query(of_year, func.count(Activity.id)).filter(*mine).group_by(of_year).order_by(of_year.desc())
-    types = (db.query(ActivityType.id, ActivityType.nom, func.count(Activity.id)).join(Activity, Activity.activity_type_id == ActivityType.id)
-             .filter(Activity.user_id == user_id, *([of_year == annee] if annee else [])).group_by(ActivityType.id, ActivityType.nom).order_by(func.count(Activity.id).desc(), ActivityType.nom))
-    return {"semaines": weeks, "annee": {"annee": annee or today.year, **total(year)}, "types": [{"id": i, "nom": n, "nombre": c} for i, n, c in types],
+    # Tous ses sports, choisis ou non : c'est la liste où choisir
+    everything = [Activity.user_id == user_id, *([of_year == annee] if annee else [])]
+    types = (db.query(ActivityType, func.count(Activity.id)).join(Activity, Activity.activity_type_id == ActivityType.id)
+             .filter(*everything).group_by(ActivityType.id).order_by(func.count(Activity.id).desc(), ActivityType.nom))
+    return {"semaines": weeks, "annee": {"annee": annee or today.year, **total(year)}, "types": [{"id": t.id, "nom": t.nom, "nombre": c, "endurance": sport_records.is_endurance(t)} for t, c in types],
+            "a_endurance": any(sport_records.is_endurance(t) for t in db.query(ActivityType).filter(ActivityType.id.in_(db.query(Activity.activity_type_id).filter(Activity.user_id == user_id)))),
+            "total": db.query(func.count(Activity.id)).filter(*everything).scalar(),
             "annees": [{"annee": int(y), "nombre": c} for y, c in years]}
 
 
