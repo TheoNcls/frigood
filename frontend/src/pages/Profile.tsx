@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { Bell, BellOff, LogOut, Pencil, Plus, Send, Sparkles, X } from "lucide-react";
 import { currentSubscription, disablePush, enablePush, isIOS, isStandalone, pushSupported } from "../lib/push";
@@ -89,6 +89,8 @@ function ProfileForm() {
     gluc: String(user.glucides_cible ?? ""),
     lip: String(user.lipides_cible ?? ""),
   });
+  // Objectif selon le sport du jour : part ajoutée, et sport déjà compté dans l'objectif ci-dessus
+  const [sport, setSport] = useState({ pct: user.sport_kcal_pct, inclus: user.sport_kcal_inclus ? String(user.sport_kcal_inclus) : "" });
   // Protéines : en grammes fixes, ou en g/kg de poids (suit alors la dernière pesée)
   const poids = useLatestWeight();
   const [parKg, setParKg] = useState(user.proteines_g_kg !== null);
@@ -108,6 +110,8 @@ function ProfileForm() {
         glucides_cible: numOrNull(t.gluc),
         lipides_cible: numOrNull(t.lip),
         proteines_g_kg: parKg && gKgNum > 0 ? gKgNum : null,
+        // Pas encore choisi : reste à choisir (l'accueil le proposera)
+        ...(sport.pct === null ? {} : { sport_kcal_pct: sport.pct, sport_kcal_inclus: Math.min(SPORT_INCLUS_MAX, numOrNull(sport.inclus) ?? 0) }),
         nutriments_suivis: suivis.map((s) => ({ nutriment_id: s.nutriment_id, cible: numOrNull(s.cible), sens: s.sens })),
       },
     }),
@@ -163,11 +167,64 @@ function ProfileForm() {
               Repère : 1,2 à 1,6 g/kg pour un sportif végétarien. L'objectif suit automatiquement ta dernière pesée.
             </p>
           )}
+          <SportCalories value={sport} onChange={setSport} base={numOrNull(t.cal)} />
           <TrackedNutrients rows={suivis} onChange={setSuivis} />
         </div>}
         <button type="submit" className="btn-primary" disabled={save.isPending}>Enregistrer</button>
       </form>
     </Card>
+  );
+}
+
+const SPORT_INCLUS_MAX = 3000;
+
+interface SportSetting {
+  pct: number | null;
+  inclus: string;
+}
+
+/** Ajouter à l'objectif une part des calories dépensées en sport le jour même. Enregistré avec les objectifs. */
+function SportCalories({ value, onChange, base }: { value: SportSetting; onChange: (v: SportSetting) => void; base: number | null }) {
+  const user = useCurrentUser();
+  const average = useQuery({ queryKey: ["activities", "sport_moyen", user.id], queryFn: () => api<{ kcal: number }>(`/users/${user.id}/objectifs/sport_moyen`) }).data?.kcal ?? 0;
+  const pct = value.pct ?? 0;
+  const inclus = numOrNull(value.inclus) ?? 0;
+  const added = Math.max(0, Math.round((600 * pct / 100 - inclus) / 10) * 10);
+  return (
+    <div id="sport-calories" className="mt-4 scroll-mt-4">
+      <label className="label mb-0.5" htmlFor="sport-pct">Calories selon mon sport</label>
+      <p className="mb-2 text-xs text-slate-500">
+        Les jours de sport, ton objectif monte d'une part de ce que tu as dépensé, surtout en glucides. Il ne descend jamais sous l'objectif ci-dessus.
+      </p>
+      <select id="sport-pct" className="input" value={value.pct ?? ""} onChange={(e) => onChange({ ...value, pct: Number(e.target.value) })}>
+        {value.pct === null && <option value="" disabled>Choisir…</option>}
+        <option value={0}>Ne pas en tenir compte</option>
+        <option value={50}>Ajouter la moitié (50 %), prudent</option>
+        <option value={75}>Ajouter les trois quarts (75 %), conseillé</option>
+        <option value={100}>Tout ajouter (100 %), grosse période d'entraînement</option>
+      </select>
+      {pct > 0 && (
+        <div className="mt-3 space-y-2 text-sm text-slate-700">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="sport-inclus">Sport déjà compté dans mon objectif :</label>
+            <span className="inline-flex items-center gap-1.5">
+              <input id="sport-inclus" className="input w-24 py-1 text-right" inputMode="numeric" placeholder="0" value={value.inclus} onChange={(e) => onChange({ ...value, inclus: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                onBlur={() => inclus > SPORT_INCLUS_MAX && onChange({ ...value, inclus: String(SPORT_INCLUS_MAX) })} />
+              kcal par jour
+            </span>
+            {average > 0 && String(average) !== value.inclus && (
+              <button type="button" className="btn-ghost py-1 text-xs" onClick={() => onChange({ ...value, inclus: String(average) })}>Mettre ma moyenne ({fmt(average)})</button>
+            )}
+          </div>
+          <p className="text-xs text-slate-500">
+            Laisse 0 si tu as calculé ton objectif pour une journée sans sport.
+            {average > 0 && <> Sur 4 semaines, ton sport fait environ {fmt(average)} kcal par jour, jours de repos compris.</>}
+          </p>
+          {base && <p className="rounded-xl bg-slate-50 px-3 py-2">Exemple : 600 kcal de sport, et ton objectif passe de {fmt(base)} à <b className="text-slate-900">{fmt(base + added)} kcal</b> ce jour-là.</p>}
+          <p className="text-xs text-slate-500">Les calories des montres sont des estimations, parfois loin de la réalité : regarde l'évolution de ton poids pour ajuster.</p>
+        </div>
+      )}
+    </div>
   );
 }
 

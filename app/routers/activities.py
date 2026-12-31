@@ -11,7 +11,7 @@ from app.schemas import (
     ActivityCreate, ActivityCuts, ActivityFeed, ActivityFeedItem, ActivityRead, DailyStatRead, GarminAutoSettings, GarminCredentials, GarminTokens, TrackBatch, UserRead,
 )
 from app.auth import Principal, get_principal, check_user_access
-from app import garmin_auto, garmin_crop, garmin_laps, garmin_track
+from app import garmin_auto, garmin_crop, garmin_laps, garmin_track, same_route, sport_records, track_resume
 from app.push_service import now_local
 from app.garmin_body import recompute_body_fitness
 from app.garmin_service import (
@@ -283,6 +283,55 @@ def activity_totals(
     types = (db.query(ActivityType.id, ActivityType.nom, func.count(Activity.id)).join(Activity, Activity.activity_type_id == ActivityType.id)
              .filter(Activity.user_id == user_id).group_by(ActivityType.id, ActivityType.nom).order_by(func.count(Activity.id).desc(), ActivityType.nom))
     return {"semaines": weeks, "annee": {"annee": today.year, **total(year)}, "types": [{"id": i, "nom": n, "nombre": c} for i, n, c in types]}
+
+
+@router.get("/users/{user_id}/activities/records")
+def activity_records(user_id: int, sport: str | None = Query(default=None), principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Records d'un sport (le plus pratiqué, par défaut) et progression, lus dans ce qui est déjà en base."""
+    check_user_access(principal, user_id)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    waiting = track_resume.fill_missing(db, user_id)
+    rows = sport_records.load(db, user_id)
+    counts = {s: sum(r["sport"] == s for r in rows) for s in sport_records.SPORTS}
+    sports = [{"cle": s, "nom": sport_records.SPORTS[s], "nombre": n} for s, n in sorted(counts.items(), key=lambda c: -c[1]) if n]
+    if not sports:
+        return {"sports": [], "sport": None, "records": [], "a_verifier": [], "progression": None, "en_attente": 0, "sans_parcours": 0}
+    chosen = sport if counts.get(sport or "") else sports[0]["cle"]
+    found, aside = sport_records.records(db, user_id, rows, chosen)
+    return {
+        "sports": sports, "sport": chosen, "records": found, "a_verifier": aside,
+        "progression": sport_records.progress(db, user, rows) if chosen == "course" else None,
+        "en_attente": waiting,
+        # Vélo : les meilleurs temps ne se lisent que dans les parcours récupérés
+        "sans_parcours": garmin_track.missing_tracks(db, user_id).filter(Activity.id.in_([r["id"] for r in rows if r["sport"] == "velo"])).count()
+        if chosen == "velo" else 0,
+    }
+
+
+@router.get("/activities/{id}/reperes")
+def activity_marks(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Place de cette activité dans les records, et autres passages sur le même parcours."""
+    activity = _own_activity(db, id, principal)
+    waiting = track_resume.fill_missing(db, activity.user_id)
+    rows = sport_records.load(db, activity.user_id)
+    sport = next((r["sport"] for r in rows if r["id"] == id), None)
+    found, aside = sport_records.records(db, activity.user_id, rows, sport) if sport else ([], [])
+    ignored = {r["id"] for r in aside}
+    return {"records": sport_records.held_by(found, id), "passages": same_route.passages(db, [r for r in rows if r["id"] == id or r["id"] not in ignored], id),
+            "en_attente": waiting}
+
+
+@router.get("/activities/{id}/ecarts/{other_id}")
+def activity_gaps(id: int, other_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Écart de temps avec un autre passage, tout au long du parcours."""
+    mine, other = _own_activity(db, id, principal), _own_activity(db, other_id, principal)
+    tracks = [db.get(ActivityTrack, a.id) for a in (mine, other)]
+    result = same_route.gaps(*tracks) if all(tracks) and mine.user_id == other.user_id else None
+    if not result:
+        raise HTTPException(status_code=400, detail="Ces deux parcours ne se comparent pas")
+    return result
 
 
 @router.get("/users/{user_id}/daily_stats/", response_model=DailyStatRead | None)

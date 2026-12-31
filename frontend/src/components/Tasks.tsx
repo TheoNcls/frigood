@@ -31,7 +31,10 @@ const STATUT_LABELS: Record<TaskStatut | "a_faire", string> = {
 
 export function useInvalidateTasks() {
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: ["tasks"] });
+  return () => {
+    queryClient.invalidateQueries({ queryKey: ["activities", "objectifs"] });   // séances prévues
+    return queryClient.invalidateQueries({ queryKey: ["tasks"] });
+  };
 }
 
 /** Change le statut d'une ou plusieurs occurrences (null = à faire). */

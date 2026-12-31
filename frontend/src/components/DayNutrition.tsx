@@ -6,6 +6,7 @@ import { contributions, dayNutrients, foodsWithout, nutrientDecimals, type FoodP
 import { MOMENT_LABELS, describeLog, fmt, totalMacros } from "../lib/nutrition";
 import FoodThumb from "./FoodThumb";
 import Modal from "./Modal";
+import { TargetNote, useTargets } from "./SportNutrition";
 import { MacroTile, Segmented } from "./ui";
 
 /** Une valeur suivie sur la journée : calories, une macro, ou un nutriment choisi dans le profil. */
@@ -23,7 +24,8 @@ interface Measure {
  * Nutrition d'un jour : calories, macros et nutriments suivis, chaque tuile ouvrant le classement
  * de ce qui l'apporte ce jour-là (Accueil et Historique).
  */
-export default function DayNutritionTiles({ logs, showRemaining, dateLabel }: {
+export default function DayNutritionTiles({ date, logs, showRemaining, dateLabel }: {
+  date: string;
   logs: MealLog[];
   showRemaining: boolean;
   dateLabel: string;
@@ -34,13 +36,14 @@ export default function DayNutritionTiles({ logs, showRemaining, dateLabel }: {
   const nutriments = useNutriments();
   const [opened, setOpened] = useState<Measure | null>(null);
 
+  const targets = useTargets(date);
   const consumed = totalMacros(logs, ingredients.byId, recipes.byId);
   const day = dayNutrients(logs, ingredients.byId, recipes.byId);
   const macros: (Measure & { value: number })[] = [
-    { key: "cal", label: "Calories", unit: "kcal", decimals: 0, target: user.calories_cible, value: consumed.cal, per100: (i) => i.calories },
-    { key: "prot", label: "Protéines", unit: "g", decimals: 1, target: user.proteines_cible, value: consumed.prot, per100: (i) => i.proteines },
-    { key: "gluc", label: "Glucides", unit: "g", decimals: 1, target: user.glucides_cible, value: consumed.gluc, per100: (i) => i.glucides },
-    { key: "lip", label: "Lipides", unit: "g", decimals: 1, target: user.lipides_cible, value: consumed.lip, per100: (i) => i.lipides },
+    { key: "cal", label: "Calories", unit: "kcal", decimals: 0, target: targets.calories, value: consumed.cal, per100: (i) => i.calories },
+    { key: "prot", label: "Protéines", unit: "g", decimals: 1, target: targets.proteines, value: consumed.prot, per100: (i) => i.proteines },
+    { key: "gluc", label: "Glucides", unit: "g", decimals: 1, target: targets.glucides, value: consumed.gluc, per100: (i) => i.glucides },
+    { key: "lip", label: "Lipides", unit: "g", decimals: 1, target: targets.lipides, value: consumed.lip, per100: (i) => i.lipides },
   ];
   const suivis = (user.nutriments_suivis ?? []).flatMap((s) => {
     const n = nutriments.list.find((x) => x.id === s.nutriment_id);
@@ -55,6 +58,7 @@ export default function DayNutritionTiles({ logs, showRemaining, dateLabel }: {
 
   return (
     <>
+      <TargetNote date={date} suggest={showRemaining} />
       <div className="grid grid-cols-2 gap-5 md:grid-cols-4">
         {macros.map((m) => (
           <MacroTile

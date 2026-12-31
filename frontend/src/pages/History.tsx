@@ -6,7 +6,7 @@ import {
   Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import {
-  useActivities, useActivityTypes, useDailyStat, useDailyStatsRange, useIngredients, useMealLogs, useRecipes,
+  useActivities, useActivityTypes, useDailyStat, useDailyStatsRange, useDayTargets, useIngredients, useMealLogs, useRecipes,
 } from "../api/queries";
 import type { Activity, DailyStat } from "../api/types";
 import ActivityDetail from "../components/ActivityDetail";
@@ -67,7 +67,7 @@ function DayNutrition({ date }: { date: string }) {
         <>
           <div className="mb-4">
             {/* Le reste « à manger » n'a de sens qu'aujourd'hui ; les autres jours : valeur, objectif et barre */}
-            <DayNutritionTiles logs={logs} showRemaining={today} dateLabel={today ? "Aujourd'hui" : formatLong(date)} />
+            <DayNutritionTiles date={date} logs={logs} showRemaining={today} dateLabel={today ? "Aujourd'hui" : formatLong(date)} />
           </div>
           <ul className="divide-y divide-slate-100 border-t border-slate-100 text-sm">
             {logs.map((log) => {
@@ -263,6 +263,9 @@ function Trend({ endDate }: { endDate: string }) {
   const stats = useDailyStatsRange(from, endDate);
   const ingredients = useIngredients();
   const recipes = useRecipes();
+  // Objectif de chaque jour : il change avec le sport si la personne l'a choisi
+  const varies = user.nutrition_active && !!user.sport_kcal_pct && !!user.calories_cible;
+  const targets = useDayTargets(from, endDate, varies);
 
   const data = useMemo(() => {
     const cal = new Map<string, number>();
@@ -270,12 +273,13 @@ function Trend({ endDate }: { endDate: string }) {
       cal.set(log.date, (cal.get(log.date) ?? 0) + logMacros(log, ingredients.byId, recipes.byId).cal);
     }
     const sleep = new Map((stats.data ?? []).map((s) => [s.date, s.sommeil_score]));
+    const target = new Map((varies ? targets.data?.jours ?? [] : []).map((t) => [t.date, t.calories]));
     return Array.from({ length: 14 }, (_, i) => {
       const d = addDays(from, i);
-      return { date: formatShort(d), calories: Math.round(cal.get(d) ?? 0), sommeil: sleep.get(d) ?? null };
+      return { date: formatShort(d), calories: Math.round(cal.get(d) ?? 0), sommeil: sleep.get(d) ?? null, objectif: target.get(d) ?? null };
     });
     // Sans la partie Nutrition : seulement le sommeil
-  }, [meals.data, stats.data, ingredients.byId, recipes.byId, from]);
+  }, [meals.data, stats.data, targets.data, varies, ingredients.byId, recipes.byId, from]);
 
   return (
     <Card title={user.nutrition_active ? "Tendance sur 14 jours" : "Sommeil sur 14 jours"}>
@@ -297,7 +301,8 @@ function Trend({ endDate }: { endDate: string }) {
             <Legend wrapperStyle={{ fontSize: 12 }} />
             {user.nutrition_active && <Bar yAxisId="cal" dataKey="calories" name="Calories (kcal)" fill="#10b981" radius={[4, 4, 0, 0]} />}
             <Line yAxisId="sleep" dataKey="sommeil" name="Score sommeil" stroke="#6366f1" strokeWidth={2} dot={{ r: 3 }} connectNulls />
-            {user.nutrition_active && user.calories_cible ? (
+            {varies && <Line yAxisId="cal" type="step" dataKey="objectif" name="Objectif (kcal)" stroke="#64748b" strokeWidth={1.5} strokeDasharray="4 4" dot={false} legendType="plainline" />}
+            {user.nutrition_active && user.calories_cible && !varies ? (
               <ReferenceLine yAxisId="cal" y={user.calories_cible} stroke="#94a3b8" strokeDasharray="4 4" label={{ value: "objectif", fontSize: 10, fill: "#64748b", position: "insideTopLeft" }} />
             ) : null}
           </ComposedChart>

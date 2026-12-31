@@ -140,6 +140,10 @@ class User(Base):
     lipides_cible = Column(Float, nullable=True)
     # Objectif protéines en g par kg de poids : proteines_cible est recalculé à chaque nouvelle pesée
     proteines_g_kg = Column(Float, nullable=True)
+    # Objectif selon le sport du jour (voir sport_energy) : part des calories dépensées à ajouter (vide : pas encore choisi, 0 : non),
+    # et sport déjà compté dans l'objectif, en kcal par jour
+    sport_kcal_pct = Column(Integer, nullable=True)
+    sport_kcal_inclus = Column(Integer, nullable=True)
     date_naissance = Column(Date, nullable=True)
     # Repas et Frigo : la liste d'ingrédients ne montre que les siens, ceux déjà mangés ou au frigo (le scan reste possible)
     ingredients_perso_seulement = Column(Boolean, nullable=False, default=False, server_default=false())
@@ -299,6 +303,7 @@ class ActivityTrack(Base):
     # Activité réduite (voir garmin_crop) : portions retirées [[premier point, dernier point], …] et chiffres d'avant
     coupes = Column(Text, nullable=True)
     original = Column(Text, nullable=True)
+    resume = Column(Text, nullable=True)    # JSON : meilleurs temps et tracé régulier (voir track_resume) ; vide : à calculer
 
 
 class DailyStat(Base):

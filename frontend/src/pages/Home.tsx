@@ -12,6 +12,7 @@ import { doneDates, isDue, weekStart } from "../lib/habits";
 import type { PlanMilestone } from "../api/types";
 import { CoachText } from "../components/Coach";
 import DayNutritionTiles from "../components/DayNutrition";
+import { AroundSport } from "../components/SportNutrition";
 import { Card, ProgressBar } from "../components/ui";
 import { formatLong, formatShort, todayISO } from "../lib/dates";
 import { expiryInfo, fridgeItemName } from "../lib/fridge";
@@ -85,7 +86,8 @@ export default function Home() {
 
       {user.nutrition_active && (
         <Card title="Nutrition du jour" action={<Link to="/repas" className="text-sm font-medium text-brand-700">Ajouter un repas →</Link>}>
-          <DayNutritionTiles logs={meals.data ?? []} showRemaining dateLabel="Aujourd'hui" />
+          <DayNutritionTiles date={today} logs={meals.data ?? []} showRemaining dateLabel="Aujourd'hui" />
+          <AroundSport />
         </Card>
       )}
 

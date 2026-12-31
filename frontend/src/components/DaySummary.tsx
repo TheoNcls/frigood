@@ -12,6 +12,7 @@ import { MOMENTS, MOMENT_LABELS, describeLog, fmt, logMacros, totalMacros } from
 import ActivityDetail from "./ActivityDetail";
 import FoodThumb from "./FoodThumb";
 import Modal from "./Modal";
+import { TargetNote, useTargets } from "./SportNutrition";
 import { Empty, ProgressBar, Spinner } from "./ui";
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
@@ -49,6 +50,7 @@ export default function DaySummary({ date, onClose }: { date: string; onClose: (
   const tasks = useTasks(date, date);
   const body = useBody(date, date);
   const fitness = useFitness(date, date);
+  const targets = useTargets(date);
   const [openedActivity, setOpenedActivity] = useState<Activity | null>(null);
   const [editingTask, setEditingTask] = useState<TaskOccurrence | null>(null);
   const [adding, setAdding] = useState<EntryTab | null>(null);
@@ -103,12 +105,13 @@ export default function DaySummary({ date, onClose }: { date: string; onClose: (
           {user.nutrition_active && <Section title="Nutrition">
             {!logs.length ? <Empty>Aucun repas enregistré.</Empty> : (
               <>
+                <TargetNote date={date} />
                 <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {([
-                    ["Calories", total.cal, user.calories_cible, "kcal"],
-                    ["Protéines", total.prot, user.proteines_cible, "g"],
-                    ["Glucides", total.gluc, user.glucides_cible, "g"],
-                    ["Lipides", total.lip, user.lipides_cible, "g"],
+                    ["Calories", total.cal, targets.calories, "kcal"],
+                    ["Protéines", total.prot, targets.proteines, "g"],
+                    ["Glucides", total.gluc, targets.glucides, "g"],
+                    ["Lipides", total.lip, targets.lipides, "g"],
                   ] as const).map(([label, value, target, unit]) => (
                     <div key={label} className="space-y-1">
                       <div className="text-xs text-slate-500">{label}</div>

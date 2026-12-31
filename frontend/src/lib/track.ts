@@ -134,7 +134,7 @@ const TOO_FAST: [number, string[]][] = [
 
 /** Partie sans doute faite en voiture (montre pas arrêtée) : la plus longue, ou rien. Les feux rouges ne la coupent pas. */
 export function vehicle(points: TrackPoints, typeKey: string): Run | null {
-  const limit = (TOO_FAST.find(([, keys]) => keys.some((k) => typeKey.includes(k)))?.[0] ?? Infinity) / 3.6;
+  const limit = ((typeKey.includes("motor") ? undefined : TOO_FAST.find(([, keys]) => keys.some((k) => typeKey.includes(k)))?.[0]) ?? Infinity) / 3.6;
   const t = axis(points.t);
   if (!t || !points.v || limit === Infinity) return null;
   const v = smooth(points.v, points.t, 20);

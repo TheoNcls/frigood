@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useAuth } from "../auth/AuthContext";
 import type {
-  Activity, ActivityType, BodyComposition, DailyRoutine, DailyStat, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog, ReceiptDraft,
+  Activity, ActivityType, BodyComposition, DailyRoutine, DailyStat, DayTargets, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog, ReceiptDraft,
   Nutriment, Recipe, PlanMilestone, TaskOccurrence,
 } from "./types";
 
@@ -80,6 +80,20 @@ export function useActivities(filter: DateFilter = {}) {
   return useQuery({
     queryKey: ["activities", uid, filter],
     queryFn: () => api<Activity[]>(`/users/${uid}/activities/`, { query: { ...filter } }),
+  });
+}
+
+/**
+ * Objectifs de chaque jour, avec le sport. Sous « activities » : rafraîchis avec les activités ; et avec les réglages, qui sont dans la clé.
+ */
+export function useDayTargets(date_from: string, date_to: string, enabled = true) {
+  const { user } = useAuth();
+  const uid = useUserId();
+  return useQuery({
+    queryKey: ["activities", "objectifs", uid, date_from, date_to,
+      [user?.calories_cible, user?.proteines_cible, user?.glucides_cible, user?.lipides_cible, user?.sport_kcal_pct, user?.sport_kcal_inclus]],
+    queryFn: () => api<DayTargets>(`/users/${uid}/objectifs`, { query: { date_from, date_to } }),
+    enabled,
   });
 }
 

@@ -25,7 +25,7 @@ class CropError(ValueError):
 
 # ── Portions ─────────────────────────────────────────────────────────────────
 
-def _filled(values: list | None, n: int) -> list[float]:
+def filled(values: list | None, n: int) -> list[float]:
     """Colonne sans trou ni retour en arrière (temps, distance)."""
     out, last = [], next((v for v in values or [] if v is not None), 0)
     for v in values or [None] * n:
@@ -49,7 +49,7 @@ def clean_cuts(cuts, points: dict) -> list[list[int]]:
             out[-1][1] = max(out[-1][1], b)
         else:
             out.append([a, b])
-    t = _filled(points.get("t"), n)
+    t = filled(points.get("t"), n)
     if out and sum(t[e] - t[s] for s, e in kept_runs(out, n)) < MIN_LEFT_S:
         raise CropError("Il ne resterait presque rien : pour tout enlever, supprime l'activité")
     return out
@@ -72,7 +72,7 @@ def cut_points(points: dict, cuts: list[list[int]]) -> tuple[dict, list[int]]:
     out, breaks = {}, []
     for key, values in points.items():
         if key in ("t", "d"):
-            full, column = _filled(values, n), []
+            full, column = filled(values, n), []
             for s, e in runs:
                 shift = full[s] - (column[-1] if column else 0)
                 column += [v - shift for v in full[s:e + 1]]
@@ -93,7 +93,7 @@ def _measure(points: dict, runs: list[tuple[int, int]], floors: list[float]) -> 
     """Totaux mesurés sur ces morceaux. Comparés à ceux de l'activité entière, ils corrigent les chiffres de Garmin."""
     n = _size(points)
     empty = [None] * n
-    t, d = _filled(points.get("t"), n), _filled(points.get("d"), n)
+    t, d = filled(points.get("t"), n), filled(points.get("d"), n)
     fc, v, cad, w, temp = (points.get(k) or empty for k in ("fc", "v", "cad", "w", "temp"))
     alt = list(points.get("alt") or empty)
     for s, e in runs:   # chaque morceau à part : l'altitude peut sauter de l'un à l'autre
@@ -221,7 +221,7 @@ def cut_summary(raw: dict, points: dict, cuts: list[list[int]], zones: list[dict
             new[f"fastestSplit_{length}"] = max(best, old) if best else None
     for key in ("avgGradeAdjustedSpeed", "lapCount", *(f"powerTimeInZone_{z}" for z in range(1, 6))):
         new.pop(key, None)
-    t = _filled(points.get("t"), n)
+    t = filled(points.get("t"), n)
     for key in ("startTimeLocal", "startTimeGMT"):
         if raw.get(key):
             new[key] = _later(raw[key], t[runs[0][0]] - t[0])
@@ -234,7 +234,7 @@ def cut_summary(raw: dict, points: dict, cuts: list[list[int]], zones: list[dict
 def cut_laps(laps: list[dict], points: dict, cuts: list[list[int]]) -> list[dict]:
     """Tours sans les portions retirées : ceux entièrement dedans disparaissent, les autres sont recalculés sur les points."""
     n = _size(points)
-    t, d, fc = _filled(points.get("t"), n), _filled(points.get("d"), n), points.get("fc") or [None] * n
+    t, d, fc = filled(points.get("t"), n), filled(points.get("d"), n), points.get("fc") or [None] * n
     out, end = [], t[0]
     for lap in laps:
         start, end = end, end + (lap["duree_s"] or 0)
@@ -295,4 +295,5 @@ def apply_cuts(db: Session, activity: Activity, track: ActivityTrack, cuts) -> N
         track.coupes = json.dumps(cuts, separators=(",", ":"))
     small = preview(cut_points(points, cuts)[0] if cuts else points)
     track.apercu = json.dumps(small, separators=(",", ":")) if small else None
+    track.resume = None   # recalculé à la prochaine lecture
     db.commit()

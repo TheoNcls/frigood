@@ -335,6 +335,8 @@ class UserUpdate(BaseModel):
     lipides_cible: float | None = None
     # Envoyé à null pour revenir à un objectif fixe en grammes
     proteines_g_kg: float | None = None
+    sport_kcal_pct: int | None = Field(default=None, ge=0, le=100)
+    sport_kcal_inclus: int | None = Field(default=None, ge=0, le=3000)
     # Envoyés à null (ou vides) pour effacer
     date_naissance: date_type | None = None
     profil_coaching: str | None = None
@@ -420,6 +422,8 @@ class UserRead(BaseModel):
     glucides_cible: float | None = None
     lipides_cible: float | None = None
     proteines_g_kg: float | None = None
+    sport_kcal_pct: int | None = None
+    sport_kcal_inclus: int | None = None
     date_naissance: date_type | None = None
     profil_coaching: str | None = None
     plan_objectifs: str | None = None

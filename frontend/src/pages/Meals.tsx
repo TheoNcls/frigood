@@ -177,7 +177,7 @@ export default function Meals() {
 
       <Card title="Bilan du jour">
         {/* Comme à l'accueil : nutriments suivis en plus, et chaque tuile montre ce qui l'apporte */}
-        <DayNutritionTiles logs={logs} showRemaining={date === todayISO()} dateLabel={date === todayISO() ? "Aujourd'hui" : formatLong(date)} />
+        <DayNutritionTiles date={date} logs={logs} showRemaining={date === todayISO()} dateLabel={date === todayISO() ? "Aujourd'hui" : formatLong(date)} />
       </Card>
 
       <QuickMeals date={date} moment={moment} />

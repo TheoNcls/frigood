@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Map as MapIcon } from "lucide-react";
+import { Map as MapIcon, Trophy } from "lucide-react";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { ActivityFeedItem, ActivityTotals } from "../api/types";
@@ -42,7 +42,8 @@ export default function Activities() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Activité" subtitle="Tes activités en détail, avec la carte et les courbes" />
+      <PageHeader title="Activité" subtitle="Tes activités en détail, avec la carte et les courbes"
+        action={<Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>} />
 
       {(totals.data?.types.length ?? 0) > 1 && (
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">

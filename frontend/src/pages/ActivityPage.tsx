@@ -4,10 +4,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CarFront, Scissors } from "lucide-react";
 import { ApiError, api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
-import type { Activity } from "../api/types";
+import type { Activity, RoutePassage } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { ActivityContent, RemoveActivity, keyFigures, useActivityDetails } from "../components/ActivityDetail";
 import { errorText } from "../components/ActivityLaps";
+import { RecordBadges, SameRoute, useActivityMarks } from "../components/SameRoute";
 import TrackCharts from "../components/TrackCharts";
 import TrackCrop from "../components/TrackCrop";
 import TrackMap from "../components/TrackMap";
@@ -40,6 +41,7 @@ export default function ActivityPage() {
     staleTime: Infinity,
     retry: false,
   });
+  const marks = useActivityMarks(id, !!a && !track.isLoading);
   const [cropping, setCropping] = useState(false);
   // Arrivée depuis le milieu de la liste : la page commence en haut
   // (accolades nécessaires : scrollTo renvoie une promesse dans les navigateurs récents, que React prendrait pour un nettoyage)
@@ -87,6 +89,7 @@ export default function ActivityPage() {
           <button type="button" className="btn-ghost text-xs" onClick={() => setCropping(true)}>Modifier</button>
         </p>
       )}
+      {marks.data && !cropping && <RecordBadges records={marks.data.records} />}
       {d?.disponible && (
         <Card className="!py-3">
           <dl className="grid grid-cols-3 gap-x-3 gap-y-2.5 sm:flex sm:flex-wrap sm:gap-x-8">
@@ -116,7 +119,7 @@ export default function ActivityPage() {
       {points && Object.keys(points).length > 0 && (cropping
         ? <TrackCrop activityId={a.id} typeKey={key ?? ""} onFoot={isOnFoot(key)} onClose={() => setCropping(false)} />
         : <TrackView key={a.id} activityId={a.id} points={points} breaks={track.data?.coupures ?? NO_BREAKS} splits={track.data?.kilometres ?? null}
-            typeKey={key ?? ""} zones={user.zones_fc?.zones ?? NO_ZONES} onCrop={() => setCropping(true)} />
+            typeKey={key ?? ""} zones={user.zones_fc?.zones ?? NO_ZONES} passages={marks.data?.passages ?? NO_PASSAGES} onCrop={() => setCropping(true)} />
       )}
       {track.data?.statut === "ok" && !Object.keys(points ?? {}).length && (
         <p className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">Garmin n'a ni parcours ni courbe pour cette activité.</p>
@@ -132,6 +135,7 @@ export default function ActivityPage() {
 
 const NO_ZONES: { zone: number; min: number }[] = [];
 const NO_BREAKS: number[] = [];
+const NO_PASSAGES: RoutePassage[] = [];
 
 // Longueur de tranche préférée, retenue sur cet appareil : pas la même à pied et à vélo
 const stepKey = (foot: boolean) => (foot ? "frigood_tranche_pied" : "frigood_tranche_velo");
@@ -143,13 +147,14 @@ function store(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* stockage indisponible */ }
 }
 
-function TrackView({ activityId, points, breaks, splits, typeKey, zones, onCrop }: {
+function TrackView({ activityId, points, breaks, splits, typeKey, zones, passages, onCrop }: {
   activityId: number;
   points: TrackPoints;
   breaks: number[];
   splits: TrackResponse["kilometres"] | null;
   typeKey: string;
   zones: { zone: number; min: number }[];
+  passages: RoutePassage[];
   onCrop: () => void;
 }) {
   const cursor = useMemo(createCursor, []);
@@ -184,6 +189,7 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, onCrop 
         <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} picked={picked} onPick={setPicked}
           onStep={(s) => { setStep(s); setPicked(null); store(stepKey(foot), String(s)); }} />
       )}
+      {passages.length > 1 && <SameRoute id={activityId} passages={passages} points={points} cursor={cursor} onFoot={foot} />}
     </>
   );
 }

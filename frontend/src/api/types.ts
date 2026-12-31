@@ -8,6 +8,10 @@ export interface User {
   lipides_cible: number | null;
   /** Objectif protéines en g/kg : proteines_cible suit alors le dernier poids */
   proteines_g_kg: number | null;
+  /** Part (%) des calories de sport du jour ajoutée à l'objectif ; null : pas encore choisi, 0 : non */
+  sport_kcal_pct: number | null;
+  /** Sport déjà compté dans l'objectif, en kcal par jour */
+  sport_kcal_inclus: number | null;
   date_naissance: string | null;
   /** Infos et objectifs en texte libre (futur coaching personnalisé) */
   profil_coaching: string | null;
@@ -288,6 +292,77 @@ export interface ActivityTotals {
   semaines: (ActivityTotal & { debut: string })[];
   annee: ActivityTotal & { annee: number };
   types: { id: number; nom: string; nombre: number }[];
+}
+
+/** Objectif d'un jour, sport compris si la personne l'a choisi */
+export interface DayTarget {
+  date: string;
+  /** Dépensées en sport, sans ce que le corps dépense au repos */
+  sport_kcal: number;
+  ajout_kcal: number;
+  calories: number | null;
+  proteines: number | null;
+  glucides: number | null;
+  lipides: number | null;
+}
+
+export interface DayTargets {
+  jours: DayTarget[];
+  poids_kg: number | null;
+  /** Aujourd'hui : séances prévues pas encore faites, avec leur durée et leur dépense probables */
+  prevu: { task_id: number; titre: string; heure: string | null; type_nom: string | null; duree_min: number | null; kcal: number | null; ajout_kcal: number }[];
+  /** Aujourd'hui : activités finies, avec leur heure de fin */
+  faites: { id: number; nom: string | null; duree_min: number | null; fin: string }[];
+}
+
+export interface RecordEntry {
+  id: number;
+  date: string;
+  nom: string;
+  valeur: number;
+}
+
+export interface SportRecord {
+  cle: string;
+  libelle: string;
+  /** s : durée ; m : distance ; m+ : dénivelé */
+  unite: "s" | "m" | "m+";
+  meilleurs: RecordEntry[];
+  /** Le record d'avant, battu par le premier */
+  precedent: RecordEntry | null;
+}
+
+export interface SportRecords {
+  sports: { cle: string; nom: string; nombre: number }[];
+  sport: string | null;
+  records: SportRecord[];
+  /** Mises de côté : une partie semble faite en voiture */
+  a_verifier: { id: number; date: string; nom: string }[];
+  progression: {
+    fc: number;
+    sorties: { id: number; date: string; nom: string; fc: number; allure_s_km: number }[];
+    recent: number | null;
+    avant: number | null;
+  } | null;
+  en_attente: number;
+  sans_parcours: number;
+}
+
+/** Un passage sur le même parcours */
+export interface RoutePassage {
+  id: number;
+  date: string;
+  nom: string;
+  secondes: number;
+  distance_m: number;
+  s_km: number | null;
+  fc: number | null;
+}
+
+export interface ActivityMarks {
+  records: { cle: string; libelle: string; unite: SportRecord["unite"]; rang: number; valeur: number; precedent: RecordEntry | null }[];
+  passages: RoutePassage[];
+  en_attente: number;
 }
 
 export interface DailyStat {

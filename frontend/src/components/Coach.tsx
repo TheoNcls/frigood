@@ -429,6 +429,7 @@ function CoachActivities({ report }: { report: CoachReport }) {
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["coach", user.id] });
       queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      queryClient.invalidateQueries({ queryKey: ["activities", "objectifs"] });
       toast(`${res.added} activité${res.added > 1 ? "s" : ""} ajoutée${res.added > 1 ? "s" : ""} à l'agenda` +
         (res.skipped ? ` (${res.skipped} ignorée${res.skipped > 1 ? "s" : ""} : jour passé)` : ""));
     },
