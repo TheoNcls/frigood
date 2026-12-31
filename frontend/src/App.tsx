@@ -15,6 +15,8 @@ const History = lazy(() => import("./pages/History"));
 const Admin = lazy(() => import("./admin"));
 const Catalog = lazy(() => import("./pages/Catalog"));
 const Habits = lazy(() => import("./pages/Habits"));
+const Activities = lazy(() => import("./pages/Activities"));
+const ActivityPage = lazy(() => import("./pages/ActivityPage"));
 const RecipeCreator = lazy(() => import("./pages/RecipeCreator"));
 
 export default function App() {
@@ -42,6 +44,8 @@ export default function App() {
         <Route path="createur" element={user.nutrition_active && user.createur_recette_active
           ? <Suspense fallback={<Spinner />}><RecipeCreator /></Suspense> : <Navigate to="/" replace />} />
         <Route path="habitudes" element={user.habitudes_active ? <Suspense fallback={<Spinner />}><Habits /></Suspense> : <Navigate to="/" replace />} />
+        <Route path="activites" element={user.activites_active ? <Suspense fallback={<Spinner />}><Activities /></Suspense> : <Navigate to="/" replace />} />
+        <Route path="activites/:id" element={user.activites_active ? <Suspense fallback={<Spinner />}><ActivityPage /></Suspense> : <Navigate to="/" replace />} />
         <Route path="profil" element={<Profile />} />
         <Route path="catalogue" element={user.nutrition_active ? <Suspense fallback={<Spinner />}><Catalog /></Suspense> : <Navigate to="/" replace />} />
         {user.is_admin && <Route path="admin/*" element={<Suspense fallback={<Spinner />}><Admin /></Suspense>} />}

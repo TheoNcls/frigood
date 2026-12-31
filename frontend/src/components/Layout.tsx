@@ -1,5 +1,6 @@
-import { NavLink, Outlet } from "react-router-dom";
-import { BookOpen, CalendarDays, CalendarRange, ChefHat, Home, LogOut, Refrigerator, ShieldCheck, Sprout, User, UtensilsCrossed } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { BookOpen, CalendarDays, CalendarRange, ChefHat, Home, LogOut, Refrigerator, Route, ShieldCheck, Sprout, User, UtensilsCrossed } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { useGarminSyncOnOpen } from "./Garmin";
 
@@ -12,6 +13,7 @@ const BASE_NAV = [
   { to: "/profil", label: "Profil", icon: User },
 ];
 const HABITS_NAV = { to: "/habitudes", label: "Habitudes", icon: Sprout, end: false };
+const ACTIVITY_NAV = { to: "/activites", label: "Activité", icon: Route, end: false };
 const CREATOR_NAV = { to: "/createur", label: "Créateur", icon: ChefHat, end: false };
 const ADMIN_NAV = { to: "/admin", label: "Admin", icon: ShieldCheck, end: false };
 // Sans droits d'administration : le catalogue (ses ingrédients et recettes, et ceux validés)
@@ -22,14 +24,24 @@ export default function Layout() {
   useGarminSyncOnOpen();
   // Sans la partie Nutrition : pas d'onglets Repas ni Frigo
   const withoutNutrition = user?.nutrition_active === false ? BASE_NAV.filter((n) => n.to !== "/repas" && n.to !== "/frigo") : BASE_NAV;
-  // Onglets en option (préférences) : Créateur de recettes après le Frigo, Habitudes après l'Agenda
+  // Onglets en option (préférences) : Créateur de recettes après le Frigo, Habitudes puis Activité après l'Agenda
   const creator = user?.nutrition_active !== false && user?.createur_recette_active;
   const base = withoutNutrition.flatMap((n) => [
     n,
     ...(n.to === "/frigo" && creator ? [CREATOR_NAV] : []),
     ...(n.to === "/agenda" && user?.habitudes_active ? [HABITS_NAV] : []),
+    ...(n.to === "/agenda" && user?.activites_active ? [ACTIVITY_NAV] : []),
   ]);
   const NAV = user?.is_admin ? [...base, ADMIN_NAV] : user?.nutrition_active === false ? base : [...base, CATALOG_NAV];
+
+  // Beaucoup d'onglets sur téléphone : la barre défile, et garde l'onglet ouvert visible
+  const bar = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const nav = bar.current;
+    const tab = nav?.querySelector<HTMLElement>("[aria-current=page]");
+    if (nav && tab) nav.scrollLeft = tab.offsetLeft - (nav.clientWidth - tab.offsetWidth) / 2;
+  }, [pathname, NAV.length]);
 
   return (
     <div className="min-h-screen lg:flex">
@@ -67,8 +79,10 @@ export default function Layout() {
       </main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200 bg-white/95 backdrop-blur lg:hidden"
-        style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)", gridTemplateColumns: `repeat(${NAV.length}, minmax(0, 1fr))` }}
+        ref={bar}
+        className="fixed inset-x-0 bottom-0 z-40 grid overflow-x-auto overscroll-x-contain border-t border-slate-200 bg-white/95 backdrop-blur [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden"
+        // Au-delà de 8 : sept onglets et demi visibles, pour montrer qu'il y a une suite
+        style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)", gridTemplateColumns: `repeat(${NAV.length}, minmax(${NAV.length > 8 ? "min(100% / 7.5, 3.5rem)" : "0"}, 1fr))` }}
       >
         {NAV.map(({ to, label, icon: Icon, end }) => (
           <NavLink

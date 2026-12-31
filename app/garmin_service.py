@@ -1,5 +1,6 @@
 import json
 import re
+import threading
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
@@ -306,6 +307,8 @@ def sync_activities(db: Session, user_id: int, raw_activities: list[dict]) -> tu
             updates = {}
             if not has_raw:
                 updates[Activity.raw_data] = raw_json
+                updates[Activity.denivele_pos_m] = _float(a.get("elevationGain"))
+                updates[Activity.trace_gps] = bool(a.get("hasPolyline"))
             if type_id is None and (new_type := resolve(_type_key(a))):
                 updates[Activity.activity_type_id] = new_type
             if updates:
@@ -329,6 +332,8 @@ def sync_activities(db: Session, user_id: int, raw_activities: list[dict]) -> tu
             distance_km=round(distance_m / 1000, 2) if distance_m else None,
             freq_cardiaque_moy=_int(a.get("averageHR")),
             notes=a.get("activityName"),
+            denivele_pos_m=_float(a.get("elevationGain")),
+            trace_gps=bool(a.get("hasPolyline")),
             raw_data=raw_json,
         ))
         existing[garmin_id] = (True, 1)
@@ -523,9 +528,28 @@ def _causes(e: BaseException | None) -> str:
     return " < ".join(out)[:500]
 
 
+_login_locks: dict[int, threading.Lock] = {}
+_login_locks_guard = threading.Lock()
+
+
 def login_with_tokens(user, db: Session):
     """Connexion avec la session enregistrée, sans mot de passe (seul mode utilisé par la synchro automatique).
-    La session n'est oubliée que si Garmin la refuse vraiment (GarminSessionExpired), pas pour une coupure (GarminUnavailable)."""
+    La session n'est oubliée que si Garmin la refuse vraiment (GarminSessionExpired), pas pour une coupure (GarminUnavailable).
+
+    Une connexion à la fois par personne : la renouveler annule l'ancienne, et la synchro, les segments et le tracé
+    peuvent la demander au même moment."""
+    with _login_locks_guard:
+        lock = _login_locks.setdefault(user.id, threading.Lock())
+    with lock:
+        db.refresh(user, ["garmin_tokens"])   # peut-être renouvelée pendant l'attente
+        if not user.garmin_tokens:
+            raise GarminSessionExpired("Session Garmin oubliée")
+        api = _login(user, db)
+        save_tokens(user, api, db)
+        return api
+
+
+def _login(user, db: Session):
     from garminconnect import Garmin, GarminConnectAuthenticationError
 
     tokens = user.garmin_tokens
@@ -565,9 +589,13 @@ def login_with_tokens(user, db: Session):
 def save_tokens(user, api, db: Session):
     """Enregistre la session Garmin (JSON), y compris après un rafraîchissement automatique du token."""
     tokens = api.client.dumps()
+    # Rien de nouveau de ce côté : un autre appel a pu renouveler la session entre-temps, ne pas l'écraser
+    if tokens == getattr(api, "saved_tokens", None):
+        return
     if tokens != user.garmin_tokens:
         user.garmin_tokens = tokens
         db.commit()
+    api.saved_tokens = tokens
 
 
 def run_sync(api, db: Session, user, today: date, history_days: int | None = None, auto: bool = False) -> dict:
@@ -610,6 +638,12 @@ def run_sync(api, db: Session, user, today: date, history_days: int | None = Non
     try:
         from app.garmin_workouts import resend_changed
         resend_changed(api, db, user, today)
+    except Exception:
+        db.rollback()
+    # Onglet Activité : tracé des dernières sorties, pour l'aperçu de la carte dans la liste
+    try:
+        from app.garmin_track import fetch_recent
+        fetch_recent(api, db, user, today)
     except Exception:
         db.rollback()
     save_tokens(user, api, db)

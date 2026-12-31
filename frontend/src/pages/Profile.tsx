@@ -457,6 +457,8 @@ function PreferencesCard() {
       <div className="my-4 border-t border-slate-100" />
       <HabitsSetting />
       <div className="my-4 border-t border-slate-100" />
+      <ActivitySetting />
+      <div className="my-4 border-t border-slate-100" />
       {user.nutrition_active && (
         <>
           <RegimeSetting />
@@ -638,6 +640,43 @@ function HabitsSetting() {
           aria-label="Afficher l'onglet Habitudes"
           className="peer sr-only"
           checked={user.habitudes_active}
+          disabled={save.isPending}
+          onChange={(e) => save.mutate(e.target.checked)}
+        />
+        <span className="h-6 w-11 rounded-full bg-slate-300 transition peer-checked:bg-brand-600 peer-focus-visible:ring-2 peer-focus-visible:ring-brand-100" />
+        <span className="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition peer-checked:translate-x-5" />
+      </span>
+    </label>
+  );
+}
+
+function ActivitySetting() {
+  const user = useCurrentUser();
+  const { setUser } = useAuth();
+  const toast = useToast();
+  const save = useMutation({
+    mutationFn: (activites_active: boolean) => api<User>(`/users/${user.id}`, { method: "PUT", body: { activites_active } }),
+    onSuccess: (u) => { setUser(u); toast(u.activites_active ? "Onglet Activité affiché" : "Onglet Activité masqué"); },
+    onError: (e) => toast(e.message, "error"),
+  });
+  return (
+    <label className="flex cursor-pointer items-start justify-between gap-4">
+      <span>
+        <span className="block text-sm font-medium text-slate-800">Onglet Activité</span>
+        <span className="block text-xs text-slate-500">
+          Tes sorties Garmin en détail : carte du parcours, courbes (altitude, allure, cœur) et kilomètre par kilomètre.
+          Le tracé est demandé à Garmin à la première ouverture. Afficher une carte envoie la zone du parcours au
+          fournisseur du fond de carte (OpenStreetMap, OpenTopoMap ou IGN).
+          {" "}Réglage de ton compte.
+        </span>
+      </span>
+      <span className="relative mt-0.5 inline-flex shrink-0">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Afficher l'onglet Activité"
+          className="peer sr-only"
+          checked={user.activites_active}
           disabled={save.isPending}
           onChange={(e) => save.mutate(e.target.checked)}
         />

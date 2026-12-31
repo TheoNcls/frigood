@@ -19,6 +19,8 @@ export interface User {
   nutrition_active: boolean;
   /** Onglet Habitudes et sa carte sur l'accueil */
   habitudes_active: boolean;
+  /** Onglet Activité : sorties en détail, avec la carte */
+  activites_active: boolean;
   /** Onglet Créateur de recettes */
   createur_recette_active: boolean;
   /** Repas et Frigo : seulement ses ingrédients, ceux déjà mangés ou au frigo (le scan reste possible) */
@@ -258,6 +260,34 @@ export interface Activity {
   freq_cardiaque_moy: number | null;
   notes: string | null;
   activity_type: ActivityType | null;
+  denivele_pos_m: number | null;
+  /** Garmin a un tracé GPS (récupéré ou non) */
+  trace_gps: boolean | null;
+}
+
+/** Une ligne de l'onglet Activité */
+export interface ActivityFeedItem extends Activity {
+  heure: string | null;
+  lieu: string | null;
+  duree_s: number | null;
+  allure_s_km: number | null;
+  allure_s_100m: number | null;
+  vitesse_moy_kmh: number | null;
+  /** Tracé simplifié [[lat, lon], …] */
+  apercu: [number, number][] | null;
+}
+
+export interface ActivityTotal {
+  nombre: number;
+  distance_km: number;
+  duree_min: number;
+  denivele_m: number;
+}
+
+export interface ActivityTotals {
+  semaines: (ActivityTotal & { debut: string })[];
+  annee: ActivityTotal & { annee: number };
+  types: { id: number; nom: string; nombre: number }[];
 }
 
 export interface DailyStat {

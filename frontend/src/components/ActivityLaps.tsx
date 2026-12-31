@@ -65,7 +65,7 @@ function plannedLabel(p: Planned, margin: number): string {
   return `${TYPES[p.type]?.label ?? p.type}${p.repetition ? ` ${p.repetition}` : ""} : ${what}${target}`;
 }
 
-function errorText(e: Error): string {
+export function errorText(e: Error): string {
   if (e instanceof ApiError && e.message === "GARMIN_BLOQUE") return "Garmin bloque les appels du serveur pour le moment : réessaie plus tard.";
   if (e instanceof ApiError && e.message === "SESSION_GARMIN_EXPIREE") return "Session Garmin expirée : reconnecte-toi dans le Profil.";
   return e.message;
@@ -75,7 +75,7 @@ function errorText(e: Error): string {
  * Tours (segments) d'une activité Garmin en bâtons : largeur = durée, hauteur = allure (ou FC), couleur = type d'étape.
  * Récupérés sur Garmin à la première ouverture seulement, puis lus en base.
  */
-export default function ActivityLaps({ activityId }: { activityId: number }) {
+export default function ActivityLaps({ activityId, hideKilometres = false }: { activityId: number; hideKilometres?: boolean }) {
   const laps = useQuery({
     queryKey: ["activity_laps", activityId],
     queryFn: async () => {
@@ -102,6 +102,9 @@ export default function ActivityLaps({ activityId }: { activityId: number }) {
   const data = laps.data;
   const tours = data?.tours ?? [];
   if (data?.statut !== "ok" || tours.length < 2) return null;
+  // Tour automatique à chaque kilomètre : la page l'affiche déjà
+  const autoKm = tours.slice(0, -1).filter((t) => t.type === "tour" && Math.abs((t.distance_m ?? 0) - 1000) < 30).length;
+  if (hideKilometres && autoKm >= (tours.length - 1) * 0.8) return null;
 
   const paceSport = tours.some((t) => t.allure_s_km);
   const structured = tours.some((t) => t.type !== "tour");

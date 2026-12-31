@@ -147,6 +147,8 @@ class User(Base):
     nutrition_active = Column(Boolean, nullable=False, default=True, server_default=true())
     # Onglet Habitudes (et sa carte sur l'accueil) : à activer dans les préférences
     habitudes_active = Column(Boolean, nullable=False, default=False, server_default=false())
+    # Onglet Activité (sorties en détail, avec la carte) : à activer dans les préférences
+    activites_active = Column(Boolean, nullable=False, default=False, server_default=false())
     # Onglet Créateur de recettes (aide à la création, avec ou sans IA) : à activer dans les préférences
     createur_recette_active = Column(Boolean, nullable=False, default=False, server_default=false())
     # Régime alimentaire (transmis au coach) : omnivore, flexitarien, pescetarien, vegetarien, vegan
@@ -278,9 +280,22 @@ class Activity(Base):
     raw_data = deferred(Column(Text, nullable=True))
     # Tours (segments) Garmin, récupérés à la première ouverture du détail (JSON brut)
     laps_data = deferred(Column(Text, nullable=True))
+    # Repris du résumé Garmin, pour la liste et les totaux de l'onglet Activité
+    denivele_pos_m = Column(Float, nullable=True)
+    trace_gps = Column(Boolean, nullable=True)   # Garmin a un tracé (récupéré ou non)
 
     user = relationship("User", back_populates="activities")
     activity_type = relationship("ActivityType", back_populates="activities")
+
+
+class ActivityTrack(Base):
+    """Tracé GPS et courbes d'une activité (voir garmin_track) : à part, car volumineux."""
+    __tablename__ = "activity_tracks"
+
+    activity_id = Column(Integer, ForeignKey("activities.id", ondelete="CASCADE"), primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    points = Column(Text, nullable=False)   # JSON : colonnes de même longueur
+    apercu = Column(Text, nullable=True)    # JSON : [[lat, lon], …] simplifié, pour la liste
 
 
 class DailyStat(Base):

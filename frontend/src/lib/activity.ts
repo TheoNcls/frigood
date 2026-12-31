@@ -38,3 +38,18 @@ export function clock(s: number): string {
   const ss = String(t % 60).padStart(2, "0");
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
+
+const ICONS: [string, string][] = [
+  ["trail", "⛰️"], ["hiking", "🥾"], ["running", "🏃"], ["walking", "🚶"], ["cycling", "🚴"], ["biking", "🚴"], ["ride", "🚴"], ["bike", "🚴"],
+  ["swim", "🏊"], ["ski", "⛷️"], ["snowboard", "🏂"], ["surf", "🏄"], ["wake", "🏄"], ["kayak", "🛶"], ["rowing", "🚣"], ["boat", "⛵"], ["diving", "🤿"],
+  ["tennis", "🎾"], ["padel", "🎾"], ["badminton", "🏸"], ["climb", "🧗"], ["boulder", "🧗"], ["yoga", "🧘"], ["pilates", "🧘"], ["strength", "💪"],
+  ["cardio", "❤️‍🔥"], ["soccer", "⚽"], ["basketball", "🏀"], ["golf", "⛳"],
+];
+
+export function sportIcon(typeKey: string | null | undefined): string {
+  return ICONS.find(([k]) => typeKey?.includes(k))?.[1] ?? "🏅";
+}
+
+/** Sports où l'on parle d'allure (min/km) et non de vitesse : mêmes que le serveur (PACE_SPORTS). */
+export const onFoot = (typeKey: string | null | undefined) =>
+  ["running", "walking", "hiking", "trail", "treadmill", "track"].some((k) => typeKey?.includes(k));

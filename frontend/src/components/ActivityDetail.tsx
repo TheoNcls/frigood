@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { Map as MapIcon } from "lucide-react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
+import { useCurrentUser } from "../auth/AuthContext";
 import type { Activity } from "../api/types";
 import { activityLabel, clock, duration, pace } from "../lib/activity";
 import { formatLong } from "../lib/dates";
@@ -12,7 +15,7 @@ import Modal from "./Modal";
 import { useToast } from "./Toast";
 import { ConfirmButton, Spinner } from "./ui";
 
-interface Details {
+export interface Details {
   disponible: boolean;
   type_key?: string | null;
   lieu?: string | null;
@@ -135,33 +138,93 @@ function EffectBar({ label, value }: { label: string; value: number | null | und
 
 const has = (...values: unknown[]) => values.some((v) => v !== null && v !== undefined && v !== 0);
 
-export default function ActivityDetail({ activity, onClose }: { activity: Activity; onClose: () => void }) {
-  const types = useActivityTypes();
-  const details = useQuery({
-    queryKey: ["activity_details", activity.id],
-    queryFn: () => api<Details>(`/activities/${activity.id}/details`),
-    enabled: activity.source === "garmin",
+/** Chiffres principaux d'une activité Garmin, sans ceux que la montre ne donne pas. */
+export function keyFigures(d: Details): { label: string; value: string; hint?: string }[] {
+  const moving = d.duree_mouvement_s || d.duree_s;
+  const stopped = d.duree_mouvement_s && d.duree_s && d.duree_s - d.duree_mouvement_s > 60;
+  const all: [string, string | null | undefined, string?][] = [
+    ["Durée", duration(moving), stopped ? `${duration(d.duree_s)} au total` : undefined],
+    ["Distance", d.distance_km ? `${fmt(d.distance_km, 2)} km` : null],
+    ["Allure moyenne", pace(d.allure_s_km, "/km") ?? pace(d.allure_s_100m, "/100 m")],
+    ["Allure ajustée (pente)", d.allure_ajustee_s_km && d.allure_ajustee_s_km !== d.allure_s_km ? pace(d.allure_ajustee_s_km, "/km") : null, "effort équivalent à plat"],
+    ["Vitesse moyenne", !d.allure_s_km && !d.allure_s_100m && d.vitesse_moy_kmh ? `${fmt(d.vitesse_moy_kmh, 1)} km/h` : null, d.vitesse_max_kmh ? `max ${fmt(d.vitesse_max_kmh, 1)} km/h` : undefined],
+    ["Dénivelé", d.denivele_pos_m ? `+${fmt(d.denivele_pos_m)} m` : null, d.denivele_neg_m ? `−${fmt(d.denivele_neg_m)} m` : undefined],
+    ["Calories", d.calories ? `${fmt(d.calories)} kcal` : null],
+    ["FC moyenne", d.fc_moy ? `${d.fc_moy} bpm` : null, d.fc_max ? `max ${d.fc_max} bpm` : undefined],
+    ["Body battery", d.body_battery ? `${d.body_battery > 0 ? "+" : ""}${d.body_battery}` : null],
+  ];
+  return all.flatMap(([label, value, hint]) => (value ? [{ label, value, hint }] : []));
+}
+
+/** Résumé Garmin déjà enregistré (aucun appel à Garmin). */
+export function useActivityDetails(activity: Activity | undefined) {
+  return useQuery({
+    queryKey: ["activity_details", activity?.id],
+    queryFn: () => api<Details>(`/activities/${activity!.id}/details`),
+    enabled: activity?.source === "garmin",
     staleTime: Infinity,
   });
+}
+
+export default function ActivityDetail({ activity, onClose }: { activity: Activity; onClose: () => void }) {
+  const user = useCurrentUser();
+  const types = useActivityTypes();
+  const details = useActivityDetails(activity);
   const d = details.data;
-  const zones = d?.zones_fc ?? [];
-  const powerZones = d?.zones_puissance ?? [];
-  const bestTimes = d?.meilleurs_temps ?? [];
   const heure = d?.debut?.slice(11, 16);
-  const toast = useToast();
-  const invalidate = useInvalidateSport();
-  const remove = useMutation({
-    mutationFn: () => api(`/activities/${activity.id}`, { method: "DELETE" }),
-    onSuccess: () => { invalidate(); toast("Activité supprimée"); onClose(); },
-    onError: (e) => toast(e.message, "error"),
-  });
 
   return (
     <Modal title={`${activity.source === "garmin" ? "⌚" : "✏️"} ${activityLabel(activity, types.byId)}`} onClose={onClose} wide>
       <p className="-mt-2 mb-4 text-sm text-slate-500">
         {formatLong(activity.date)}{heure ? ` · ${heure}` : ""}{d?.lieu ? ` · ${d.lieu}` : ""}
       </p>
+      {user.activites_active && activity.source === "garmin" && (
+        <Link to={`/activites/${activity.id}`} className="btn-secondary mb-4 w-full sm:w-auto">
+          <MapIcon className="h-4 w-4" /> {activity.trace_gps ? "Voir la carte et les courbes" : "Voir les courbes"}
+        </Link>
+      )}
+      <ActivityContent activity={activity} details={details} />
+      <RemoveActivity activity={activity} onDone={onClose} />
+    </Modal>
+  );
+}
 
+export function RemoveActivity({ activity, onDone }: { activity: Activity; onDone: () => void }) {
+  const toast = useToast();
+  const invalidate = useInvalidateSport();
+  const remove = useMutation({
+    mutationFn: () => api(`/activities/${activity.id}`, { method: "DELETE" }),
+    onSuccess: () => { invalidate(); toast("Activité supprimée"); onDone(); },
+    onError: (e) => toast(e.message, "error"),
+  });
+  return (
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+      <span className="text-xs text-slate-500">
+        {activity.source === "garmin" ? "Supprimée ici, elle ne sera plus réimportée (elle reste dans Garmin Connect)." : ""}
+      </span>
+      <ConfirmButton label="Supprimer l'activité" disabled={remove.isPending} onConfirm={() => remove.mutate()} />
+    </div>
+  );
+}
+
+/**
+ * Chiffres, segments, zones, technique… : dans la fenêtre (Agenda, Historique) et dans la page de l'onglet Activité.
+ * `laps` à false : les segments attendent (un seul appel à Garmin à la fois) ; `kmShown` : la page montre déjà chaque kilomètre ;
+ * `figures` à false : elle montre déjà les chiffres principaux.
+ */
+export function ActivityContent({ activity, details, laps = true, kmShown = false, figures = true }: {
+  activity: Activity;
+  details: { data?: Details; isLoading: boolean };
+  laps?: boolean;
+  kmShown?: boolean;
+  figures?: boolean;
+}) {
+  const d = details.data;
+  const zones = d?.zones_fc ?? [];
+  const powerZones = d?.zones_puissance ?? [];
+  const bestTimes = d?.meilleurs_temps ?? [];
+  return (
+    <>
       {activity.source !== "garmin" ? (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -182,21 +245,11 @@ export default function ActivityDetail({ activity, onClose }: { activity: Activi
         </p>
       ) : (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Metric label="Durée" value={duration(d.duree_mouvement_s || d.duree_s)} hint={d.duree_mouvement_s && d.duree_s && d.duree_s - d.duree_mouvement_s > 60 ? `${duration(d.duree_s)} au total` : undefined} />
-            <Metric label="Distance" value={d.distance_km ? `${fmt(d.distance_km, 2)} km` : null} />
-            <Metric label="Allure moyenne" value={pace(d.allure_s_km, "/km") ?? pace(d.allure_s_100m, "/100 m")} />
-            <Metric
-              label="Allure ajustée (pente)"
-              value={d.allure_ajustee_s_km && d.allure_ajustee_s_km !== d.allure_s_km ? pace(d.allure_ajustee_s_km, "/km") : null}
-              hint="effort équivalent à plat"
-            />
-            <Metric label="Vitesse moyenne" value={!d.allure_s_km && !d.allure_s_100m && d.vitesse_moy_kmh ? `${fmt(d.vitesse_moy_kmh, 1)} km/h` : null} hint={d.vitesse_max_kmh ? `max ${fmt(d.vitesse_max_kmh, 1)} km/h` : undefined} />
-            <Metric label="Dénivelé" value={d.denivele_pos_m ? `+${fmt(d.denivele_pos_m)} m` : null} hint={d.denivele_neg_m ? `−${fmt(d.denivele_neg_m)} m` : undefined} />
-            <Metric label="Calories" value={d.calories ? `${fmt(d.calories)} kcal` : null} />
-            <Metric label="FC moyenne" value={d.fc_moy ? `${d.fc_moy} bpm` : null} hint={d.fc_max ? `max ${d.fc_max} bpm` : undefined} />
-            <Metric label="Body battery" value={d.body_battery ? `${d.body_battery > 0 ? "+" : ""}${d.body_battery}` : null} />
-          </div>
+          {figures && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {keyFigures(d).map((f) => <Metric key={f.label} {...f} />)}
+            </div>
+          )}
 
           {bestTimes.length > 0 && (
             <Section title="Meilleurs temps dans la sortie">
@@ -213,7 +266,7 @@ export default function ActivityDetail({ activity, onClose }: { activity: Activi
           )}
 
           {d.type_key && !d.type_key.includes("swim") && (d.tours === null || d.tours === undefined || d.tours >= 2) && (
-            <ActivityLaps activityId={activity.id} />
+            laps && <ActivityLaps activityId={activity.id} hideKilometres={kmShown} />
           )}
 
           {zones.length > 0 && (
@@ -295,13 +348,6 @@ export default function ActivityDetail({ activity, onClose }: { activity: Activi
           {d.description && <p className="text-sm text-slate-600">{d.description}</p>}
         </div>
       )}
-
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-        <span className="text-xs text-slate-500">
-          {activity.source === "garmin" ? "Supprimée ici, elle ne sera plus réimportée (elle reste dans Garmin Connect)." : ""}
-        </span>
-        <ConfirmButton label="Supprimer l'activité" disabled={remove.isPending} onConfirm={() => remove.mutate()} />
-      </div>
-    </Modal>
+    </>
   );
 }

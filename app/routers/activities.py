@@ -2,13 +2,16 @@ import json
 import logging
 import threading
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 from datetime import date as date_type, datetime, timedelta
 from app.database import get_db
-from app.models import Activity, GarminIgnoredActivity, User, DailyStat
-from app.schemas import ActivityCreate, ActivityRead, GarminAutoSettings, GarminCredentials, GarminTokens, DailyStatRead, UserRead
+from app.models import Activity, ActivityTrack, ActivityType, GarminIgnoredActivity, User, DailyStat
+from app.schemas import (
+    ActivityCreate, ActivityFeed, ActivityFeedItem, ActivityRead, DailyStatRead, GarminAutoSettings, GarminCredentials, GarminTokens, TrackBatch, UserRead,
+)
 from app.auth import Principal, get_principal, check_user_access
-from app import garmin_auto, garmin_laps
+from app import garmin_auto, garmin_laps, garmin_track
 from app.push_service import now_local
 from app.garmin_body import recompute_body_fitness
 from app.garmin_service import (
@@ -117,27 +120,155 @@ def fetch_activity_laps(id: int, principal: Principal = Depends(get_principal), 
     if not garmin_laps.can_fetch(activity):
         raise HTTPException(status_code=400, detail="Pas de tours pour cette activité")
     user = activity.user
+    api = _open_garmin(user, db)
+    try:
+        garmin_laps.store_laps(db, activity, api)
+    except Exception as e:
+        raise _garmin_failure(e, db, "les tours")
+    save_tokens(user, api, db)
+    return garmin_laps.laps_response(db, activity)
+
+
+def _open_garmin(user: User, db: Session):
+    """Session Garmin enregistrée, pour un appel demandé par la personne."""
     if not user.garmin_tokens:
         raise HTTPException(status_code=400, detail="Connecte d'abord Garmin dans le Profil")
     if garmin_auto.blocked_now():
         raise HTTPException(status_code=429, detail="GARMIN_BLOQUE")
     garmin_laps.space_calls(user.id)
     try:
-        api = login_with_tokens(user, db)
+        return login_with_tokens(user, db)
     except GarminSessionExpired:
         raise HTTPException(status_code=401, detail="SESSION_GARMIN_EXPIREE")
     except GarminUnavailable as e:
         raise unavailable_http(e)
-    try:
-        garmin_laps.store_laps(db, activity, api)
-    except Exception as e:
-        db.rollback()
-        if garmin_auto.is_blocked_error(str(e)):
-            garmin_auto.block()
-            raise HTTPException(status_code=429, detail="GARMIN_BLOQUE")
-        raise HTTPException(status_code=502, detail=f"Garmin n'a pas renvoyé les tours : {str(e)[:200]}")
+
+
+def _garmin_failure(e: Exception, db: Session, what: str) -> HTTPException:
+    db.rollback()
+    if garmin_auto.is_blocked_error(str(e)):
+        garmin_auto.block()
+        return HTTPException(status_code=429, detail="GARMIN_BLOQUE")
+    return HTTPException(status_code=502, detail=f"Garmin n'a pas renvoyé {what} : {str(e)[:200]}")
+
+
+# --- Onglet Activité ---
+
+@router.get("/activities/{id}", response_model=ActivityRead)
+def get_activity(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    return _own_activity(db, id, principal)
+
+
+@router.get("/activities/{id}/track")
+def activity_track(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Tracé et courbes déjà enregistrés (aucun appel à Garmin) ; sinon, s'ils peuvent être récupérés."""
+    activity = _own_activity(db, id, principal)
+    if track := db.get(ActivityTrack, id):
+        return garmin_track.track_response(activity, track)
+    return {"statut": "a_recuperer" if garmin_track.can_fetch(activity) and activity.user.garmin_tokens else "indisponible"}
+
+
+@router.post("/activities/{id}/track")
+def fetch_activity_track(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Un appel à Garmin (session enregistrée, jamais le mot de passe), puis le tracé reste en base."""
+    activity = _own_activity(db, id, principal)
+    if not (track := db.get(ActivityTrack, id)):
+        if not garmin_track.can_fetch(activity):
+            raise HTTPException(status_code=400, detail="Pas de tracé pour cette activité")
+        user = activity.user
+        api = _open_garmin(user, db)
+        try:
+            track = garmin_track.store_track(db, activity, api)
+        except Exception as e:
+            raise _garmin_failure(e, db, "le tracé")
+        save_tokens(user, api, db)
+    return garmin_track.track_response(activity, track)
+
+
+@router.post("/users/{user_id}/activities/tracks")
+def fetch_tracks(user_id: int, data: TrackBatch, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Tracés manquants des sorties affichées, quelques-uns à la fois pour ne pas se faire bloquer par Garmin."""
+    check_user_access(principal, user_id)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    todo = garmin_track.missing_tracks(db, user_id).filter(Activity.id.in_(data.ids)).all()
+    if not todo:
+        return {"recuperes": 0, "restants": 0}
+    api = _open_garmin(user, db)
+    done = garmin_track.fetch_tracks(api, db, user, todo[:garmin_track.BATCH_CALLS])
     save_tokens(user, api, db)
-    return garmin_laps.laps_response(db, activity)
+    if not done and garmin_auto.blocked_now():
+        raise HTTPException(status_code=429, detail="GARMIN_BLOQUE")
+    return {"recuperes": done, "restants": len(todo) - done}
+
+
+@router.get("/users/{user_id}/activities/feed", response_model=ActivityFeed)
+def activity_feed(
+    user_id: int,
+    type_id: int | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=50),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+):
+    """Activités par pages, avec l'aperçu du tracé quand il est déjà en base (aucun appel à Garmin)."""
+    check_user_access(principal, user_id)
+    query = db.query(Activity).filter(Activity.user_id == user_id)
+    if type_id:
+        query = query.filter(Activity.activity_type_id == type_id)
+    # Le même jour : l'activité la plus tardive d'abord (les numéros Garmin augmentent avec le temps)
+    page = (query.order_by(Activity.date.desc(), Activity.garmin_activity_id.desc().nullslast(), Activity.id.desc())
+            .offset(offset).limit(limit).all())
+    previews = dict(db.query(ActivityTrack.activity_id, ActivityTrack.apercu).filter(ActivityTrack.activity_id.in_([a.id for a in page])).all())
+    items = []
+    for a in page:
+        try:
+            d = activity_details(json.loads(a.raw_data)) if a.raw_data else {}
+        except ValueError:
+            d = {}
+        items.append(ActivityFeedItem.model_validate(a).model_copy(update={
+            "heure": (d.get("debut") or "")[11:16] or None, "lieu": d.get("lieu"),
+            "duree_s": int(d.get("duree_mouvement_s") or d.get("duree_s") or (a.duree_min or 0) * 60) or None,
+            "allure_s_km": d.get("allure_s_km"), "allure_s_100m": d.get("allure_s_100m"), "vitesse_moy_kmh": d.get("vitesse_moy_kmh"),
+            # Récupéré mais sans position (tapis…) : plus rien à demander à Garmin
+            "trace_gps": bool(previews[a.id]) if a.id in previews else a.trace_gps,
+            "apercu": json.loads(previews[a.id]) if previews.get(a.id) else None,
+        }))
+    return ActivityFeed(total=query.count(), activites=items)
+
+
+@router.get("/users/{user_id}/activities/totals")
+def activity_totals(
+    user_id: int,
+    type_id: int | None = Query(default=None),
+    semaines: int = Query(default=12, ge=1, le=53),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+):
+    """Totaux par semaine (la dernière est celle en cours), total de l'année, et sports pratiqués."""
+    check_user_access(principal, user_id)
+    today = now_local().date()
+    monday = today - timedelta(days=today.weekday())
+    first = monday - timedelta(weeks=semaines - 1)
+    sums = (func.count(Activity.id), func.coalesce(func.sum(Activity.distance_km), 0), func.coalesce(func.sum(Activity.duree_min), 0),
+            func.coalesce(func.sum(Activity.denivele_pos_m), 0))
+
+    def total(row) -> dict:
+        n, km, minutes, climb = row or (0, 0, 0, 0)
+        return {"nombre": n, "distance_km": round(km, 1), "duree_min": int(minutes), "denivele_m": round(climb)}
+
+    mine = [Activity.user_id == user_id] + ([Activity.activity_type_id == type_id] if type_id else [])
+    by_day = {d: row for d, *row in db.query(Activity.date, *sums).filter(*mine, Activity.date >= first, Activity.date <= today).group_by(Activity.date)}
+    weeks = []
+    for w in range(semaines):
+        start = first + timedelta(weeks=w)
+        days = [by_day[d] for d in (start + timedelta(days=i) for i in range(7)) if d in by_day]
+        weeks.append({"debut": start, **total([sum(c) for c in zip(*days)] if days else None)})
+    year = db.query(*sums).filter(*mine, extract("year", Activity.date) == today.year, Activity.date <= today).one()
+    types = (db.query(ActivityType.id, ActivityType.nom, func.count(Activity.id)).join(Activity, Activity.activity_type_id == ActivityType.id)
+             .filter(Activity.user_id == user_id).group_by(ActivityType.id, ActivityType.nom).order_by(func.count(Activity.id).desc(), ActivityType.nom))
+    return {"semaines": weeks, "annee": {"annee": today.year, **total(year)}, "types": [{"id": i, "nom": n, "nombre": c} for i, n, c in types]}
 
 
 @router.get("/users/{user_id}/daily_stats/", response_model=DailyStatRead | None)

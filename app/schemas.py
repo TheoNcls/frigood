@@ -218,7 +218,29 @@ class ActivityRead(ActivityCreate):
     user_id: int
     created_at: datetime_type | None = None
     activity_type: ActivityTypeRead | None = None
+    denivele_pos_m: float | None = None
+    trace_gps: bool | None = None
     model_config = {"from_attributes": True}
+
+
+class ActivityFeedItem(ActivityRead):
+    """Une ligne de l'onglet Activité."""
+    heure: str | None = None
+    lieu: str | None = None
+    duree_s: int | None = None
+    allure_s_km: int | None = None
+    allure_s_100m: int | None = None
+    vitesse_moy_kmh: float | None = None
+    apercu: list[list[float]] | None = None
+
+
+class ActivityFeed(BaseModel):
+    total: int
+    activites: list[ActivityFeedItem]
+
+
+class TrackBatch(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
 
 
 # --- DailyStat ---
@@ -315,6 +337,7 @@ class UserUpdate(BaseModel):
     regime_alimentaire: str | None = None
     nutrition_active: bool | None = None
     habitudes_active: bool | None = None
+    activites_active: bool | None = None
     createur_recette_active: bool | None = None
     ingredients_perso_seulement: bool | None = None
     # Envoyé à null pour revenir à « pas renseigné » (tous les exercices)
@@ -399,6 +422,7 @@ class UserRead(BaseModel):
     regime_alimentaire: str = "vegetarien"
     nutrition_active: bool = True
     habitudes_active: bool = False
+    activites_active: bool = False
     createur_recette_active: bool = False
     ingredients_perso_seulement: bool = False
     nutriments_suivis: list[NutrimentSuivi] = []
