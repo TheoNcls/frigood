@@ -432,6 +432,10 @@ class ChangePassword(BaseModel):
     old_password: str
     new_password: str
 
+class BackupRequest(BaseModel):
+    mot_de_passe_compte: str = Field(default="", max_length=200)
+    mot_de_passe_fichier: str = Field(max_length=200)
+
 class PasswordCodeRequest(BaseModel):
     email: str = Field(max_length=255)
 

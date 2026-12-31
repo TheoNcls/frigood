@@ -62,6 +62,16 @@ def _get_user(db: Session, id: int) -> User:
     return user
 
 
+def check_current_password(db: Session, user: User, password: str, request: Request):
+    """Redemande son mot de passe à une personne déjà connectée, avec la même limite d'essais qu'à la connexion."""
+    email, ip = login_guard.clean_email(user.email), login_guard.client_ip(request)
+    left = login_guard.attempt(db, "connexion", email, ip)
+    if not _verify(password, user.password_hash):
+        # 400 et non 401 : la session est bonne, l'appli ne doit pas déconnecter la personne
+        raise HTTPException(status_code=400, detail=f"Mot de passe actuel incorrect{login_guard.left_label(left)}")
+    login_guard.clear(db, "connexion", email, ip)
+
+
 @router.post("/", response_model=UserWithToken)
 def register(data: UserCreate, db: Session = Depends(get_db)):
     _check_new_password(data.password)
@@ -225,12 +235,7 @@ def change_password(id: int, data: ChangePassword, request: Request, principal: 
     check_user_access(principal, id)
     user = _get_user(db, id)
     _check_new_password(data.new_password)
-    email, ip = login_guard.clean_email(user.email), login_guard.client_ip(request)
-    left = login_guard.attempt(db, "connexion", email, ip)
-    if not _verify(data.old_password, user.password_hash):
-        # 400 et non 401 : la session est bonne, l'appli ne doit pas déconnecter la personne
-        raise HTTPException(status_code=400, detail=f"Mot de passe actuel incorrect{login_guard.left_label(left)}")
-    login_guard.clear(db, "connexion", email, ip)
+    check_current_password(db, user, data.old_password, request)
     user.password_hash = _hash(data.new_password)
     _end_sessions(db, user)
     db.commit()

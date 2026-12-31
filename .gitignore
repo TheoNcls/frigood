@@ -17,3 +17,6 @@ INFO GIT
 # IDE
 .vscode/
 .idea/
+
+# Sauvegardes complètes du site
+*.zip.enc

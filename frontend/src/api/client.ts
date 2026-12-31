@@ -47,7 +47,7 @@ interface Options {
   query?: Query;
 }
 
-export async function api<T>(path: string, { method = "GET", body, query }: Options = {}): Promise<T> {
+async function request(path: string, { method = "GET", body, query }: Options = {}): Promise<Response> {
   let url: URL;
   try {
     url = new URL(API_URL + path);
@@ -60,12 +60,14 @@ export async function api<T>(path: string, { method = "GET", body, query }: Opti
 
   const token = getToken();
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // Formulaire avec fichier : le navigateur écrit lui-même l'en-tête
+  const form = body instanceof FormData;
+  if (body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (token) headers["Authorization"] = `Bearer ${token}`;
 
   let res: Response;
   try {
-    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(url, { method, headers, body: form ? body : body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, `Impossible de joindre le serveur (${API_URL})`);
   }
@@ -83,7 +85,15 @@ export async function api<T>(path: string, { method = "GET", body, query }: Opti
     if (res.status === 401 && token && token === getToken() && detail !== "SESSION_GARMIN_EXPIREE") onUnauthorized?.();
     throw new ApiError(res.status, detail);
   }
+  return res;
+}
 
-  const text = await res.text();
+export async function api<T>(path: string, options?: Options): Promise<T> {
+  const text = await (await request(path, options)).text();
   return (text ? JSON.parse(text) : null) as T;
+}
+
+/** Réponse qui est un fichier à enregistrer. */
+export async function apiFile(path: string, options?: Options): Promise<Blob> {
+  return (await request(path, options)).blob();
 }

@@ -7,6 +7,7 @@ import { useToast } from "../components/Toast";
 import { Card, ErrorMessage } from "../components/ui";
 import { todayISO } from "../lib/dates";
 import { GREENSCORE_LABELS } from "../components/FoodBadges";
+import BackupAdmin from "./BackupAdmin";
 import { parseNum, useInvalidateCatalog } from "./catalog";
 
 type Row = Record<string, unknown>;
@@ -205,10 +206,12 @@ export default function DataAdmin() {
 
   return (
     <div className="space-y-4">
-      <Card title="Export">
+      <BackupAdmin />
+
+      <Card title="Export du catalogue">
         <p className="mb-3 text-sm text-slate-500">
           Tout le catalogue dans un fichier Excel : ingrédients, recettes et leurs ingrédients, nutriments et leurs valeurs.
-          Les comptes, repas et frigos n'en font pas partie : pour une sauvegarde complète, utilise les sauvegardes de la base Postgres.
+          Les comptes, repas et frigos n'en font pas partie : pour ça, utilise la sauvegarde complète.
         </p>
         <button
           className="btn-primary"
