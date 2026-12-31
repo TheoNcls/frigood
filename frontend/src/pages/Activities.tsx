@@ -73,6 +73,9 @@ export default function Activities() {
 
       {totals.data && totals.data.types.length > 0 && (year ? <YearTotal total={totals.data.annee} stale={totals.isPlaceholderData} />
         : <Volume totals={totals.data} stale={totals.isPlaceholderData} />)}
+      {mode === ALL && totals.data?.a_endurance && totals.data.types.some((t) => !t.endurance) && (
+        <p className="text-xs text-slate-500">Distance et dénivelé du résumé : sports d'endurance seulement. Le temps et le nombre comptent tout.</p>
+      )}
 
       {feed.isLoading ? <Spinner /> : feed.error ? <ErrorMessage error={feed.error} /> : !items.length ? (
         <Card><Empty>{totals.data?.total || year ? "Aucune activité avec ce choix." : "Aucune activité. Connecte Garmin dans le Profil, ou ajoute une activité depuis l'Agenda."}</Empty></Card>

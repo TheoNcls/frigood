@@ -2,7 +2,7 @@ import json
 import logging
 import threading
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import extract, func
+from sqlalchemy import case, extract, func
 from sqlalchemy.orm import Session
 from datetime import date as date_type, datetime, timedelta
 from app.database import get_db
@@ -276,13 +276,17 @@ def activity_totals(
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ):
-    """Totaux par semaine (la dernière est celle en cours), total de l'année (`annee`, sinon celle en cours), sports pratiqués et années."""
+    """Totaux par semaine (la dernière est celle en cours), total de l'année (`annee`, sinon celle en cours), sports pratiqués et années.
+
+    Sans `sports` : tous comptent en temps et en nombre, mais seulement l'endurance en distance et en dénivelé."""
     check_user_access(principal, user_id)
     today = now_local().date()
     monday = today - timedelta(days=today.weekday())
     first = monday - timedelta(weeks=semaines - 1)
-    sums = (func.count(Activity.id), func.coalesce(func.sum(Activity.distance_km), 0), func.coalesce(func.sum(Activity.duree_min), 0),
-            func.coalesce(func.sum(Activity.denivele_pos_m), 0))
+    # Tous les sports ensemble : les remontées mécaniques fausseraient la distance et le dénivelé. Choisis à la main, ils comptent
+    endurance = [] if sports else _sport_filter(db, user_id, "endurance")
+    far = lambda column: func.coalesce(func.sum(case((endurance[0], column)) if endurance else column), 0)
+    sums = (func.count(Activity.id), far(Activity.distance_km), func.coalesce(func.sum(Activity.duree_min), 0), far(Activity.denivele_pos_m))
 
     def total(row) -> dict:
         n, km, minutes, climb = row or (0, 0, 0, 0)

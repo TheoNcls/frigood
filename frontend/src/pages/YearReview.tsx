@@ -115,6 +115,7 @@ function Poster({ data: d, links }: { data: YearReviewData; links: boolean }) {
   ].filter((f): f is { label: string; value: string; diff: string | null } => !!f);
   const shapes = useMemo(() => d.parcours.lignes.map((l) => ({ id: l.id, d: trackPath(l.ligne, 8)?.d })).filter((l) => l.d), [d.parcours]);
   const comparison = scale(t);
+  const counted = d.sports.filter((x) => x.endurance && (x.distance_km > 0 || x.denivele_m > 0)).map((x) => x.nom.toLowerCase());
 
   return (
     <section className="overflow-hidden rounded-2xl bg-[#064e3b] p-5 text-white sm:p-7">
@@ -151,7 +152,7 @@ function Poster({ data: d, links }: { data: YearReviewData; links: boolean }) {
       )}
       {t.nombre > 0 && (
         <p className="mt-4 text-xs text-emerald-200/80">
-          Distance et dénivelé : sports d'endurance, sans le ski de piste.{avant && ` Comparé à ${d.annee - 1}${d.terminee ? "" : " à la même date"}.`}
+          Distance et dénivelé : {counted.length ? `seulement ${counted.join(", ")}` : "sports d'endurance seulement"}. Le temps compte tous les sports.{avant && ` Comparé à ${d.annee - 1}${d.terminee ? "" : " à la même date"}.`}
         </p>
       )}
     </section>
@@ -369,7 +370,7 @@ function Sports({ list }: { list: YearReviewData["sports"] }) {
             </div>
             <div className="mt-1 h-2 rounded-full bg-slate-100"><div className="h-full rounded-full bg-brand-600" style={{ width: `${Math.max(1, (x.duree_min / max) * 100)}%` }} /></div>
             <div className="mt-0.5 text-xs text-slate-500">
-              {[`${x.nombre} fois`, x.distance_km > 0 && `${fmt(x.distance_km)} km`, x.denivele_m >= 50 && `+${fmt(x.denivele_m)} m`].filter(Boolean).join(" · ")}
+              {[`${x.nombre} fois`, x.distance_km > 0 && `${fmt(x.distance_km)} km`, x.denivele_m >= 50 && `+${fmt(x.denivele_m)} m`, !x.endurance && "compté en temps seulement"].filter(Boolean).join(" · ")}
             </div>
           </li>
         ))}
