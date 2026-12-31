@@ -25,8 +25,35 @@ export interface Split {
 export interface TrackResponse {
   statut: "ok" | "a_recuperer" | "indisponible";
   points?: TrackPoints;
-  kilometres?: { pas_m: number; tranches: Split[] } | null;
+  /** `choix` : les mêmes, pour chaque longueur de tranche possible. */
+  kilometres?: (SplitTable & { choix?: SplitTable[] }) | null;
+  /** Portions retirées, dans l'activité entière ; et points (recollés) où le tracé s'interrompt. */
+  coupes?: Run[];
+  coupures?: number[];
 }
+
+export interface SplitTable {
+  pas_m: number;
+  tranches: Split[];
+}
+
+/** Premier et dernier point, compris. */
+export type Run = [number, number];
+
+/** Morceaux gardés quand on retire ces portions (rangées dans l'ordre). */
+export function keptRuns(cuts: Run[], n: number): Run[] {
+  const out: Run[] = [];
+  let start = 0;
+  for (const [a, b] of cuts) {
+    out.push([start, a - 1]);
+    start = b + 1;
+  }
+  out.push([start, n - 1]);
+  return out.filter(([a, b]) => b > a);
+}
+
+/** Morceaux d'une activité déjà réduite. */
+export const runsBetween = (breaks: number[], n: number): Run[] => [0, ...breaks].map((a, i) => [a, (breaks[i] ?? n) - 1]);
 
 /** Position lue sur la carte ou sur une courbe, partagée sans redessiner toute la page à chaque mouvement. */
 export interface Cursor {
@@ -97,4 +124,47 @@ export function axis(values: (number | null)[] | undefined): number[] | null {
   let last = 0;
   const out = values.map((v) => (last = Math.max(last, v ?? last)));
   return out[out.length - 1] > 0 ? out : null;
+}
+
+// Vitesse impossible à tenir dans ces sports. Les autres (ski, bateau…) ne sont pas vérifiés
+const TOO_FAST: [number, string[]][] = [
+  [75, ["cycling", "biking", "ride", "bike"]],
+  [25, ["running", "walking", "hiking", "trail", "track", "tennis", "padel", "badminton", "soccer", "basketball", "golf", "strength", "climb", "boulder", "cardio", "yoga"]],
+];
+
+/** Partie sans doute faite en voiture (montre pas arrêtée) : la plus longue, ou rien. Les feux rouges ne la coupent pas. */
+export function vehicle(points: TrackPoints, typeKey: string): Run | null {
+  const limit = (TOO_FAST.find(([, keys]) => keys.some((k) => typeKey.includes(k)))?.[0] ?? Infinity) / 3.6;
+  const t = axis(points.t);
+  if (!t || !points.v || limit === Infinity) return null;
+  const v = smooth(points.v, points.t, 20);
+  const last = v.length - 1;
+  let best: Run | null = null;
+  let bestFast = 90;   // au moins une minute et demie au-dessus
+  let from = -1;
+  let to = -1;
+  let fast = 0;
+  const close = () => {
+    if (from >= 0 && fast > bestFast) { best = [from, to]; bestFast = fast; }
+    fast = 0;
+    from = -1;
+  };
+  v.forEach((x, i) => {
+    if (x === null || x <= limit) return;
+    if (from >= 0 && t[i] - t[to] > 300) close();
+    if (from < 0) from = i;
+    fast += i ? t[i] - t[i - 1] : 0;
+    to = i;
+  });
+  close();
+  if (!best) return null;
+  // Jusqu'au démarrage et à l'arrêt de la voiture ; jusqu'au bout s'il ne reste que quelques minutes
+  let [a, b]: Run = best;
+  const moving = (i: number) => (v[i] ?? 0) > limit * 0.6;
+  const [startAt, endAt] = [t[a], t[b]];
+  while (a > 0 && moving(a - 1) && startAt - t[a - 1] < 120) a--;
+  while (b < last && moving(b + 1) && t[b + 1] - endAt < 120) b++;
+  if (t[last] - t[b] < 300) b = last;
+  if (t[a] - t[0] < 120) a = 0;
+  return a === 0 && b === last ? null : [a, b];
 }

@@ -239,6 +239,11 @@ class ActivityFeed(BaseModel):
     activites: list[ActivityFeedItem]
 
 
+class ActivityCuts(BaseModel):
+    """Portions retirées : premier et dernier point, dans l'activité entière. Vide : tout remettre."""
+    coupes: list[tuple[int, int]] = Field(max_length=20)
+
+
 class TrackBatch(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=50)
 

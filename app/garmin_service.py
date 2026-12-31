@@ -470,6 +470,7 @@ def activity_details(a: dict) -> dict:
         "minutes_intenses": _num(a.get("vigorousIntensityMinutes"), 0),
         "sueur_ml": _num(a.get("waterEstimated"), 0),
         "body_battery": _num(a.get("differenceBodyBattery"), 0),
+        "reduite": a.get("frigoodReduite"),   # portions retirées dans Frigood (voir garmin_crop)
     }
 
 

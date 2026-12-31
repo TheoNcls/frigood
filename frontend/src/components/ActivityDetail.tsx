@@ -73,6 +73,7 @@ export interface Details {
   minutes_intenses?: number | null;
   sueur_ml?: number | null;
   body_battery?: number | null;
+  reduite?: { distance_m: number; duree_s: number } | null;
 }
 
 const ZONE_COLORS = ["#94a3b8", "#38bdf8", "#22c55e", "#f59e0b", "#ef4444"];

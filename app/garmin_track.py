@@ -6,6 +6,7 @@ en base. On ne garde que les colonnes utiles, arrondies : la réponse complète 
 import json
 import logging
 import math
+from bisect import bisect_right
 from datetime import date, timedelta
 
 from sqlalchemy.orm import Session
@@ -30,14 +31,14 @@ def can_fetch(activity: Activity) -> bool:
 
 # ── Lecture de la réponse Garmin ─────────────────────────────────────────────
 
-def _number(v) -> float | None:
+def number(v) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
 
 
 def _column(rows: list[dict], *keys: str, factor: float = 1) -> list[float | None] | None:
     """Première mesure connue de cette montre ; None si aucune valeur."""
     for key in keys:
-        values = [_number(r.get(key)) for r in rows]
+        values = [number(r.get(key)) for r in rows]
         if any(v is not None for v in values):
             return [v * factor if v is not None else None for v in values]
     return None
@@ -45,7 +46,7 @@ def _column(rows: list[dict], *keys: str, factor: float = 1) -> list[float | Non
 
 def _to_unit(values: list[float | None] | None, measured: float | None, expected) -> list[float | None] | None:
     """Remet dans la bonne unité si Garmin l'a donnée en centimètres, en millièmes… (comparée au résumé de l'activité)."""
-    expected = _number(expected)
+    expected = number(expected)
     if not values or not measured or not expected or measured <= 0 or expected <= 0:
         return values
     power = round(math.log10(measured / expected))
@@ -62,17 +63,17 @@ def _positions(rows: list[dict], raw: dict) -> tuple[list, list] | None:
     lat, lon = _column(rows, "directLatitude"), _column(rows, "directLongitude")
     if not lat or not lon:
         # Certaines montres ne donnent la position que dans la ligne à part : repérée par son heure
-        line = [p for p in ((raw.get("geoPolylineDTO") or {}).get("polyline") or []) if isinstance(p, dict) and _number(p.get("lat")) is not None]
+        line = [p for p in ((raw.get("geoPolylineDTO") or {}).get("polyline") or []) if isinstance(p, dict) and number(p.get("lat")) is not None]
         times = _column(rows, "directTimestamp")
-        if not line or not times or any(_number(p.get("time")) is None for p in line):
+        if not line or not times or any(number(p.get("time")) is None for p in line):
             return None
         line.sort(key=lambda p: p["time"])
         lat, lon, i = [], [], 0
         for t in times:
             while t is not None and i + 1 < len(line) and abs(line[i + 1]["time"] - t) <= abs(line[i]["time"] - t):
                 i += 1
-            lat.append(_number(line[i]["lat"]))
-            lon.append(_number(line[i]["lon"]))
+            lat.append(number(line[i]["lat"]))
+            lon.append(number(line[i]["lon"]))
     ok = [a is not None and o is not None and abs(a) <= 90 and abs(o) <= 180 and (a, o) != (0, 0) for a, o in zip(lat, lon)]
     if sum(ok) < 2:
         return None
@@ -84,7 +85,7 @@ def parse_track(raw, summary: dict) -> dict:
     from garminconnect.activity_details import parse_activity_detail_metrics
 
     rows = parse_activity_detail_metrics(raw) if isinstance(raw, dict) else []
-    order = next((k for k in ("directTimestamp", "sumElapsedDuration", "sumDuration") if rows and all(_number(r.get(k)) is not None for r in rows)), None)
+    order = next((k for k in ("directTimestamp", "sumElapsedDuration", "sumDuration") if rows and all(number(r.get(k)) is not None for r in rows)), None)
     if order:
         rows.sort(key=lambda r: r[order])
     # Garmin respecte en général la limite demandée ; sinon on garde un point sur n
@@ -104,7 +105,7 @@ def parse_track(raw, summary: dict) -> dict:
         known = [x for x in v if x is not None]
         v = _to_unit(v, sum(known) / len(known), summary.get("averageSpeed"))
     alt = _column(rows, "directElevation", "directCorrectedElevation", "directUncorrectedElevation")
-    top = _number(summary.get("maxElevation"))
+    top = number(summary.get("maxElevation"))
     if alt and top and top >= 20:
         alt = _to_unit(alt, max(x for x in alt if x is not None), top)
     on_foot = any(s in type_key(summary) for s in PACE_SPORTS)
@@ -156,7 +157,7 @@ def preview(points: dict) -> list | None:
 
 # ── Kilomètre par kilomètre ──────────────────────────────────────────────────
 
-def _smooth(values: list[float | None], half: int = 3) -> list[float | None]:
+def smooth(values: list[float | None], half: int = 3) -> list[float | None]:
     out = []
     for i in range(len(values)):
         near = [v for v in values[max(0, i - half):i + half + 1] if v is not None]
@@ -164,25 +165,34 @@ def _smooth(values: list[float | None], half: int = 3) -> list[float | None]:
     return out
 
 
-def splits(points: dict, summary: dict) -> dict | None:
-    """Temps, FC et dénivelé par tranche : 1 km jusqu'à 30 km, puis 5 ou 10 km (vélo)."""
+SPLIT_STEPS = (1000, 2000, 5000, 10_000)
+
+
+def splits(points: dict, summary: dict, step: int | None = None, breaks: list[int] = []) -> dict | None:
+    """Temps, FC et dénivelé par tranche de `step` mètres ; sans choix : 1 km jusqu'à 30 km, puis 5 ou 10 km (vélo).
+    `breaks` : points où commence un nouveau morceau (activité réduite), sans dénivelé entre les deux."""
     if not points.get("d") or not points.get("t"):
         return None
-    alt = _smooth(points["alt"]) if points.get("alt") else None
+    alt = None
+    if points.get("alt"):
+        edges = [0, *breaks, len(points["alt"])]
+        alt = [v for a, b in zip(edges, edges[1:]) for v in smooth(points["alt"][a:b])]
     fc = points.get("fc")
-    rows, last = [], -1
+    rows, piece, last = [], [], -1
     for i, (d, t) in enumerate(zip(points["d"], points["t"])):
         if d is None or t is None or d < last:
             continue
         last = d
         rows.append((d, t, alt[i] if alt else None, fc[i] if fc else None))
+        piece.append(bisect_right(breaks, i))
     total = rows[-1][0] if rows else 0
     if total < 1000:
         return None
-    step = 1000 if total <= 30_000 else 5000 if total <= 100_000 else 10_000
+    step = step or (1000 if total <= 30_000 else 5000 if total <= 100_000 else 10_000)
     # Le dénivelé recalculé suit le total donné par Garmin (qui filtre le bruit à sa façon)
-    climbs = [max(b[2] - a[2], 0) if a[2] is not None and b[2] is not None else 0 for a, b in zip(rows, rows[1:])]
-    gain = _number(summary.get("elevationGain"))
+    climbs = [max(b[2] - a[2], 0) if a[2] is not None and b[2] is not None and p == q else 0
+              for a, b, p, q in zip(rows, rows[1:], piece, piece[1:])]
+    gain = number(summary.get("elevationGain"))
     ratio = min(max(gain / sum(climbs), 0.3), 2) if gain is not None and sum(climbs) > 5 else 1
 
     out, start_d, start_t = [], 0, rows[0][1]
@@ -253,6 +263,21 @@ def fetch_recent(api, db: Session, user: User, today: date) -> int:
     return fetch_tracks(api, db, user, todo)
 
 
-def track_response(activity: Activity, track: ActivityTrack) -> dict:
+def track_response(activity: Activity, track: ActivityTrack, whole: bool = False) -> dict:
+    """Points et tranches, sans les portions retirées ; `whole` : tous les points, pour choisir quoi retirer."""
+    from app.garmin_crop import cut_points
+
     points = json.loads(track.points)
-    return {"statut": "ok", "points": points, "kilometres": splits(points, _summary(activity))}
+    cuts = json.loads(track.coupes) if track.coupes else []
+    if whole:
+        return {"statut": "ok", "points": points, "coupes": cuts}
+    breaks: list[int] = []
+    if cuts:
+        points, breaks = cut_points(points, cuts)
+    summary = _summary(activity)
+    table = splits(points, summary, breaks=breaks)
+    if table:
+        # Toutes les longueurs qui découpent vraiment l'activité (pas 10 km pour 10,2 km)
+        steps = [s for s in SPLIT_STEPS if s == table["pas_m"] or table["tranches"][-1]["a"] >= s * 1.2]
+        table["choix"] = [splits(points, summary, s, breaks) for s in steps]
+    return {"statut": "ok", "points": points, "coupes": cuts, "coupures": breaks, "kilometres": table}

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app import garmin_auto
 from app.garmin_service import PACE_SPORTS, GarminSessionExpired, GarminUnavailable, _num, login_with_tokens, save_tokens
 from app.garmin_workouts import PACE_MARGIN_S
-from app.models import Activity, Task, User
+from app.models import Activity, ActivityTrack, Task, User
 
 log = logging.getLogger("frigood.garmin_laps")
 
@@ -251,11 +251,16 @@ def compact_lap(t: dict) -> dict:
 
 
 def laps_response(db: Session, activity: Activity) -> dict:
+    from app import garmin_crop
+
     try:
         raw = json.loads(activity.laps_data)
     except (TypeError, ValueError):
         raw = None
-    laps = parse_laps(raw, type_key(_summary(activity)))
+    summary = _summary(activity)
+    laps = parse_laps(raw, type_key(summary))
+    if laps and summary.get(garmin_crop.MARK) and (track := db.get(ActivityTrack, activity.id)) and track.coupes:
+        laps = garmin_crop.cut_laps(laps, json.loads(track.points), json.loads(track.coupes))
     seance = None
     task = planned_task(db, activity) if laps else None
     if task:

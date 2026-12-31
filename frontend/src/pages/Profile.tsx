@@ -666,7 +666,7 @@ function ActivitySetting() {
         <span className="block text-xs text-slate-500">
           Tes sorties Garmin en détail : carte du parcours, courbes (altitude, allure, cœur) et kilomètre par kilomètre.
           Le tracé est demandé à Garmin à la première ouverture. Afficher une carte envoie la zone du parcours au
-          fournisseur du fond de carte (OpenStreetMap, OpenTopoMap ou IGN).
+          fournisseur du fond de carte (OpenStreetMap, OpenTopoMap ou IGN), et pour la 3D à celui du relief (Mapterhorn).
           {" "}Réglage de ton compte.
         </span>
       </span>

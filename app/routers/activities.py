@@ -8,10 +8,10 @@ from datetime import date as date_type, datetime, timedelta
 from app.database import get_db
 from app.models import Activity, ActivityTrack, ActivityType, GarminIgnoredActivity, User, DailyStat
 from app.schemas import (
-    ActivityCreate, ActivityFeed, ActivityFeedItem, ActivityRead, DailyStatRead, GarminAutoSettings, GarminCredentials, GarminTokens, TrackBatch, UserRead,
+    ActivityCreate, ActivityCuts, ActivityFeed, ActivityFeedItem, ActivityRead, DailyStatRead, GarminAutoSettings, GarminCredentials, GarminTokens, TrackBatch, UserRead,
 )
 from app.auth import Principal, get_principal, check_user_access
-from app import garmin_auto, garmin_laps, garmin_track
+from app import garmin_auto, garmin_crop, garmin_laps, garmin_track
 from app.push_service import now_local
 from app.garmin_body import recompute_body_fitness
 from app.garmin_service import (
@@ -160,11 +160,11 @@ def get_activity(id: int, principal: Principal = Depends(get_principal), db: Ses
 
 
 @router.get("/activities/{id}/track")
-def activity_track(id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """Tracé et courbes déjà enregistrés (aucun appel à Garmin) ; sinon, s'ils peuvent être récupérés."""
+def activity_track(id: int, entier: bool = False, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Tracé et courbes déjà enregistrés (aucun appel à Garmin) ; sinon, s'ils peuvent être récupérés. `entier` : avec les portions retirées."""
     activity = _own_activity(db, id, principal)
     if track := db.get(ActivityTrack, id):
-        return garmin_track.track_response(activity, track)
+        return garmin_track.track_response(activity, track, whole=entier)
     return {"statut": "a_recuperer" if garmin_track.can_fetch(activity) and activity.user.garmin_tokens else "indisponible"}
 
 
@@ -182,6 +182,20 @@ def fetch_activity_track(id: int, principal: Principal = Depends(get_principal),
         except Exception as e:
             raise _garmin_failure(e, db, "le tracé")
         save_tokens(user, api, db)
+    return garmin_track.track_response(activity, track)
+
+
+@router.put("/activities/{id}/coupes")
+def cut_activity(id: int, data: ActivityCuts, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Retire des portions de l'activité (ou les remet) : ses chiffres sont recalculés partout. Rien ne change dans Garmin."""
+    activity = _own_activity(db, id, principal)
+    if not (track := db.get(ActivityTrack, id)):
+        raise HTTPException(status_code=400, detail="Ouvre d'abord le parcours de cette activité")
+    try:
+        garmin_crop.apply_cuts(db, activity, track, data.coupes)
+    except garmin_crop.CropError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
     return garmin_track.track_response(activity, track)
 
 

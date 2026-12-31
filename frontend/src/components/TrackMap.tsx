@@ -1,49 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Maximize2, Minimize2, Mountain } from "lucide-react";
 import { pace } from "../lib/activity";
+import { BASES, END, HIGHLIGHT, START, inFrance, type BaseKey, type MapLines, type PlacedPoint } from "../lib/mapBases";
 import { fmt } from "../lib/nutrition";
-import { quantile, smooth, type Cursor, type TrackPoints } from "../lib/track";
+import { quantile, smooth, type Cursor, type Run, type TrackPoints } from "../lib/track";
+import { useToast } from "./Toast";
+import { Spinner } from "./ui";
 
-const IGN = (layer: string, format: string) =>
-  `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=normal&FORMAT=image/${format}&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}`;
-const OSM = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
-const IGN_CREDIT = '© <a href="https://cartes.gouv.fr" target="_blank" rel="noreferrer">IGN</a>';
-
-/** Fonds gratuits et sans clé. Ceux de l'IGN ne couvrent que la France. */
-const BASES = {
-  plan: { label: "Plan", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", zoom: 19, credit: OSM, france: false },
-  relief: {
-    label: "Relief", url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", zoom: 17, france: false,
-    credit: `${OSM}, SRTM · <a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a> (CC-BY-SA)`,
-  },
-  ign: { label: "IGN", url: IGN("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2", "png"), zoom: 19, credit: IGN_CREDIT, france: true },
-  satellite: { label: "Satellite", url: IGN("ORTHOIMAGERY.ORTHOPHOTOS", "jpeg"), zoom: 19, credit: IGN_CREDIT, france: true },
-} as const;
-type Base = keyof typeof BASES;
-const BASE_KEY = "frigood_carte";
-
-// Contour simplifié de la France métropolitaine [lon, lat]
-const FRANCE = [
-  [2.5, 51.1], [4.2, 50.0], [5.8, 49.55], [8.2, 48.98], [7.55, 47.55], [6.1, 46.55], [6.0, 46.1], [6.8, 46.4], [7.05, 45.9], [6.65, 45.1], [7.0, 44.2],
-  [7.6, 43.75], [9.7, 43.2], [9.6, 41.3], [8.5, 41.3], [6.0, 42.7], [3.2, 42.4], [1.7, 42.45], [-0.6, 42.75], [-1.9, 43.35], [-1.8, 45.5], [-5.3, 47.9],
-  [-4.9, 48.8], [-1.9, 49.8], [1.4, 50.3], [1.6, 51.0],
-];
-
-function inFrance(lat: number, lon: number): boolean {
-  let inside = false;
-  for (let i = 0, j = FRANCE.length - 1; i < FRANCE.length; j = i++) {
-    const [xi, yi] = FRANCE[i];
-    const [xj, yj] = FRANCE[j];
-    if (yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
+// Un mégaoctet : chargé seulement quand on demande la 3D
+const TrackMap3D = lazy(() => import("./TrackMap3D").catch(() => ({ default: NotLoaded })));
+function NotLoaded({ onFail }: { onFail: () => void }) {
+  useEffect(onFail, [onFail]);
+  return <></>;
 }
+
+// Fond choisi, retenu sur cet appareil : pas le même à plat et en 3D
+const BASE_KEYS = { flat: "frigood_carte", relief: "frigood_carte_3d" };
+const savedBase = (view: keyof typeof BASE_KEYS): BaseKey | null => {
+  try {
+    const saved = localStorage.getItem(BASE_KEYS[view]);
+    return saved && saved in BASES ? (saved as BaseKey) : null;
+  } catch {
+    return null;   // stockage indisponible
+  }
+};
 
 type ColorMode = "uni" | "allure" | "fc" | "altitude";
 const TRACK = "#e5642a";
-const HIGHLIGHT = "#1d4ed8";   // portion choisie : absente des rampes et des zones
 // Du plus clair au plus foncé : la même teinte, lisible sur tous les fonds grâce au liseré
 const RAMP = ["#f3935c", "#e0692a", "#bd4c17", "#8f350d", "#5a1f07"];
 // Mêmes couleurs que les barres des zones cardiaques
@@ -55,38 +40,42 @@ interface Scale {
   labels: [string, string] | string[];
 }
 
-/** Carte du parcours, liée aux courbes par `cursor`. `highlight` : portion à mettre en avant (index de début et de fin). */
-export default function TrackMap({ points, cursor, highlight, onFoot, mountain, zones }: {
+/**
+ * Carte du parcours, à plat ou en 3D, liée aux courbes par `cursor`. `highlight` : portion à mettre en avant ;
+ * `runs` : morceaux du tracé (tout, par défaut) ; `removed` : portions retirées, montrées en gris.
+ */
+export default function TrackMap({ points, cursor, highlight, onFoot, mountain, zones, runs, removed }: {
   points: TrackPoints;
   cursor: Cursor;
-  highlight: [number, number] | null;
+  highlight: Run | null;
   onFoot: boolean;
   mountain: boolean;
   zones: { zone: number; min: number }[];
+  runs?: Run[];
+  removed?: Run[];
 }) {
+  const toast = useToast();
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const marker = useRef<L.CircleMarker | null>(null);
   const [full, setFull] = useState(false);
   const [color, setColor] = useState<ColorMode>("uni");
+  const [three, setThree] = useState(false);
 
   // Points placés sur la carte, avec leur index dans les courbes
-  const placed = useMemo(() => (points.lat ?? []).flatMap((lat, i) => {
+  const placed = useMemo<PlacedPoint[]>(() => (points.lat ?? []).flatMap((lat, i) => {
     const lon = points.lon?.[i];
-    return lat === null || lon === null || lon === undefined ? [] : [{ i, at: L.latLng(lat, lon) }];
+    return lat === null || lon === null || lon === undefined ? [] : [{ i, at: [lat, lon] }];
   }), [points]);
   const byIndex = useMemo(() => new Map(placed.map((p) => [p.i, p.at])), [placed]);
 
-  const french = useMemo(() => placed.length > 0 && inFrance(placed[0].at.lat, placed[0].at.lng), [placed]);
-  const bases = (Object.keys(BASES) as Base[]).filter((b) => french || !BASES[b].france);
-  const [base, setBase] = useState<Base>(() => {
-    try {
-      const saved = localStorage.getItem(BASE_KEY) as Base | null;
-      if (saved && saved in BASES) return saved;
-    } catch { /* stockage indisponible */ }
-    return mountain ? "ign" : "plan";
-  });
-  const shown: Base = bases.includes(base) ? base : mountain ? "relief" : "plan";
+  const french = useMemo(() => placed.length > 0 && inFrance(...placed[0].at), [placed]);
+  const bases = (Object.keys(BASES) as BaseKey[]).filter((b) => french || !BASES[b].france);
+  const [picked, setPicked] = useState({ flat: savedBase("flat"), relief: savedBase("relief") });
+  const view = three ? "relief" : "flat";
+  const wanted = picked[view];
+  const usual: BaseKey = three && french ? "satellite" : mountain || three ? (french ? "ign" : "relief") : "plan";
+  const shown = wanted && bases.includes(wanted) ? wanted : usual;
 
   const scales = useMemo(() => {
     const out: Partial<Record<ColorMode, Scale>> = {};
@@ -110,6 +99,27 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
   }, [points, zones, onFoot]);
   const scale = scales[color];
 
+  const lines = useMemo<MapLines>(() => {
+    const pieces = (runs ?? [[0, Infinity] as Run]).map(([a, b]) => placed.filter((p) => p.i >= a && p.i <= b)).filter((p) => p.length > 1);
+    // Avec un point de chaque côté, pour rejoindre le reste du tracé
+    const between = ([a, b]: Run, around = 0) => placed.filter((p) => p.i >= a - around && p.i <= b + around).map((p) => p.at);
+    const track: MapLines["track"] = [];
+    for (const piece of pieces) {
+      if (!scale) { track.push({ color: TRACK, line: piece.map((p) => p.at) }); continue; }
+      let start = 0;
+      for (let k = 1; k <= piece.length; k++) {
+        const c = scale.classes[piece[start].i];
+        if (k < piece.length && scale.classes[piece[k].i] === c) continue;
+        const line = piece.slice(start, k + 1).map((p) => p.at);
+        if (line.length > 1) track.push({ color: c === null ? "#64748b" : scale.colors[c], line });
+        start = k;
+      }
+    }
+    // Une portion à cheval sur une interruption : en autant de morceaux
+    const chosen = highlight ? pieces.map((piece) => piece.filter((p) => p.i >= highlight[0] && p.i <= highlight[1]).map((p) => p.at)) : [];
+    return { track, outline: pieces.map((p) => p.map((q) => q.at)), removed: (removed ?? []).map((c) => between(c, 1)).filter((l) => l.length > 1), highlight: chosen.filter((l) => l.length > 1) };
+  }, [placed, runs, removed, scale, highlight]);
+
   useEffect(() => {
     if (!box.current || placed.length < 2) return;
     const touch = window.matchMedia("(pointer: coarse)").matches;
@@ -122,7 +132,7 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
     resize.observe(box.current);
 
     // Repère déplacé par les courbes, et survol du parcours qui déplace les courbes
-    const dot = L.circleMarker(placed[0].at, { radius: 7, color: "#fff", weight: 3, fillColor: "#0f172a", fillOpacity: 1, interactive: false });
+    const dot = L.circleMarker(placed[0].at, { radius: 7, color: "#fff", weight: 3, fillColor: END, fillOpacity: 1, interactive: false });
     marker.current = dot;
     const move = () => {
       const i = cursor.get();
@@ -146,10 +156,14 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
     return () => { stop(); resize.disconnect(); m.remove(); map.current = null; };
   }, [placed, byIndex, cursor]);
 
+  // En 3D, la carte à plat est cachée : elle ne change pas de fond (et ne demande rien) en attendant
+  const lastFlat = useRef(shown);
+  if (!three) lastFlat.current = shown;
+  const flatBase = lastFlat.current;
   useEffect(() => {
     const m = map.current;
     if (!m) return;
-    const b = BASES[shown];
+    const b = BASES[flatBase];
     const layer = L.tileLayer(b.url, { attribution: b.credit, maxZoom: 19, maxNativeZoom: b.zoom });
     // Un carreau non reçu resterait gris : redemandé deux fois, un peu plus tard
     const tries = new WeakMap<HTMLImageElement, number>();
@@ -162,64 +176,80 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
     });
     layer.addTo(m);
     return () => { layer.remove(); };
-  }, [shown, placed]);
+  }, [flatBase, placed]);
 
   useEffect(() => {
     const m = map.current;
     if (!m || placed.length < 2) return;
     const group = L.layerGroup().addTo(m);
-    const line = placed.map((p) => p.at);
     const style = { lineCap: "round" as const, lineJoin: "round" as const, interactive: false };
-    L.polyline(line, { ...style, color: "#fff", weight: 8, opacity: 0.9 }).addTo(group);
-    if (!scale) L.polyline(line, { ...style, color: TRACK, weight: 4.5 }).addTo(group);
-    else {
-      let start = 0;
-      for (let k = 1; k <= placed.length; k++) {
-        const c = scale.classes[placed[start].i];
-        if (k < placed.length && scale.classes[placed[k].i] === c) continue;
-        L.polyline(line.slice(start, k + 1), { ...style, color: c === null ? "#64748b" : scale.colors[c], weight: 4.5 }).addTo(group);
-        start = k;
-      }
-    }
-    if (highlight) {
-      const part = placed.filter((p) => p.i >= highlight[0] && p.i <= highlight[1]).map((p) => p.at);
-      if (part.length > 1) {
-        L.polyline(part, { ...style, color: "#fff", weight: 11 }).addTo(group);
-        L.polyline(part, { ...style, color: HIGHLIGHT, weight: 7 }).addTo(group);
-      }
-    }
+    const draw = (line: [number, number][], color: string, weight: number, more: L.PolylineOptions = {}) => L.polyline(line, { ...style, color, weight, ...more }).addTo(group);
+    lines.removed.forEach((l) => { draw(l, "#fff", 6, { opacity: 0.8 }); draw(l, "#64748b", 3, { dashArray: "2 7" }); });
+    lines.outline.forEach((l) => draw(l, "#fff", 8, { opacity: 0.9 }));
+    lines.track.forEach((l) => draw(l.line, l.color, 4.5));
+    lines.highlight.forEach((l) => { draw(l, "#fff", 11); draw(l, HIGHLIGHT, 7); });
+    const ends = lines.outline;
     const end = { radius: 6, color: "#fff", weight: 2.5, fillOpacity: 1 };
-    L.circleMarker(line[line.length - 1], { ...end, fillColor: "#0f172a" }).bindTooltip("Arrivée").addTo(group);
-    L.circleMarker(line[0], { ...end, fillColor: "#059669" }).bindTooltip("Départ").addTo(group);
+    if (ends.length) {
+      const arrival = ends[ends.length - 1];
+      L.circleMarker(arrival[arrival.length - 1], { ...end, fillColor: END }).bindTooltip("Arrivée").addTo(group);
+      L.circleMarker(ends[0][0], { ...end, fillColor: START }).bindTooltip("Départ").addTo(group);
+    }
     marker.current?.bringToFront();
     return () => { group.remove(); };
-  }, [placed, scale, highlight]);
+  }, [placed, lines]);
 
   // Plein écran : la carte se déplace au doigt ; dans la page, un doigt fait défiler la page
   useEffect(() => {
     const m = map.current;
-    if (!m) return;
+    if (!m || three) return;   // cachée pendant la 3D : remise à la bonne taille au retour
     const touch = window.matchMedia("(pointer: coarse)").matches;
     if (full) { m.scrollWheelZoom.enable(); m.dragging.enable(); }
     else { m.scrollWheelZoom.disable(); if (touch) m.dragging.disable(); }
     m.invalidateSize();
     m.fitBounds(L.latLngBounds(placed.map((p) => p.at)), { padding: [24, 24], maxZoom: 18, animate: false });
+  }, [full, placed, three]);
+
+  useEffect(() => {
     if (!full) return;
     const close = (e: KeyboardEvent) => e.key === "Escape" && setFull(false);
     window.addEventListener("keydown", close);
     document.body.style.overflow = "hidden";
     return () => { window.removeEventListener("keydown", close); document.body.style.overflow = ""; };
-  }, [full, placed]);
+  }, [full]);
+
+  const no3D = useCallback(() => {
+    setThree(false);
+    toast("La vue 3D n'a pas pu s'ouvrir sur cet appareil", "error");
+  }, [toast]);
 
   if (placed.length < 2) return null;
-  const pickBase = (b: Base) => { setBase(b); try { localStorage.setItem(BASE_KEY, b); } catch { /* stockage indisponible */ } };
+  const pickBase = (b: BaseKey) => {
+    setPicked({ ...picked, [view]: b });
+    try { localStorage.setItem(BASE_KEYS[view], b); } catch { /* stockage indisponible */ }
+  };
+  const toggle3D = () => {
+    setThree(!three);
+    // Au doigt, tourner et incliner demande toute la place
+    if (window.matchMedia("(pointer: coarse)").matches) setFull(!three);
+  };
   const modes: [ColorMode, string][] = [["uni", "Uni"], ["allure", onFoot ? "Allure" : "Vitesse"], ["fc", "Fréquence cardiaque"], ["altitude", "Altitude"]];
 
   return (
     <div className={full ? "fixed inset-0 z-[70] !m-0 flex flex-col bg-white" : "relative isolate overflow-hidden rounded-2xl border border-slate-200"}
       style={full ? { paddingTop: "env(safe-area-inset-top, 0px)", paddingBottom: "env(safe-area-inset-bottom, 0px)" } : undefined}>
       <div className={`relative isolate w-full ${full ? "min-h-0 flex-1" : "h-80 sm:h-[26rem]"}`}>
-        <div ref={box} className="h-full w-full bg-slate-100" role="application" aria-label="Carte du parcours" />
+        {/* Cachée par son parent : Leaflet ajoute ses propres classes à cet élément, que React effacerait en les changeant */}
+        <div className={`h-full w-full ${three ? "invisible" : ""}`}>
+          <div ref={box} className="h-full w-full bg-slate-100" role="application" aria-label="Carte du parcours" />
+        </div>
+        {three && (
+          <div className="absolute inset-0 bg-slate-100">
+            <Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner label="Chargement de la 3D…" /></div>}>
+              <TrackMap3D placed={placed} base={BASES[shown]} lines={lines} cursor={cursor} french={french} full={full} onFail={no3D} />
+            </Suspense>
+          </div>
+        )}
         <button type="button" onClick={() => setFull(!full)} aria-label={full ? "Quitter le plein écran" : "Carte en plein écran"}
           className="absolute right-2.5 top-2.5 z-[1000] rounded-lg border border-slate-300 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50">
           {full ? <Minimize2 className="h-5 w-5" /> : <Maximize2 className="h-5 w-5" />}
@@ -231,6 +261,10 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
             <button key={b} type="button" aria-pressed={b === shown} className="!px-2.5 !py-1 !text-xs" onClick={() => pickBase(b)}>{BASES[b].label}</button>
           ))}
         </div>
+        <button type="button" aria-pressed={three} onClick={toggle3D}
+          className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-medium transition ${three ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>
+          <Mountain className="h-4 w-4" /> 3D
+        </button>
         <label className="flex items-center gap-1.5">
           Couleur
           <select className="rounded-lg border border-slate-300 bg-white px-2 py-1" value={color} onChange={(e) => setColor(e.target.value as ColorMode)}>

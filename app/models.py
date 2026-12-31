@@ -296,6 +296,9 @@ class ActivityTrack(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     points = Column(Text, nullable=False)   # JSON : colonnes de même longueur
     apercu = Column(Text, nullable=True)    # JSON : [[lat, lon], …] simplifié, pour la liste
+    # Activité réduite (voir garmin_crop) : portions retirées [[premier point, dernier point], …] et chiffres d'avant
+    coupes = Column(Text, nullable=True)
+    original = Column(Text, nullable=True)
 
 
 class DailyStat(Base):

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, CarFront, Scissors } from "lucide-react";
 import { ApiError, api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { Activity } from "../api/types";
@@ -9,12 +9,13 @@ import { useCurrentUser } from "../auth/AuthContext";
 import { ActivityContent, RemoveActivity, keyFigures, useActivityDetails } from "../components/ActivityDetail";
 import { errorText } from "../components/ActivityLaps";
 import TrackCharts from "../components/TrackCharts";
+import TrackCrop from "../components/TrackCrop";
 import TrackMap from "../components/TrackMap";
-import { Card, ErrorMessage, Spinner } from "../components/ui";
-import { activityLabel, clock, onFoot as isOnFoot, pace, sportIcon } from "../lib/activity";
+import { Card, ErrorMessage, Segmented, Spinner } from "../components/ui";
+import { activityLabel, clock, duration, onFoot as isOnFoot, pace, sportIcon } from "../lib/activity";
 import { formatLong } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
-import { axis, createCursor, nearestIndex, type Split, type TrackPoints, type TrackResponse } from "../lib/track";
+import { axis, createCursor, nearestIndex, runsBetween, vehicle, type Run, type Split, type SplitTable, type TrackPoints, type TrackResponse } from "../lib/track";
 
 /** Une sortie en détail : carte, courbes liées à la carte, kilomètres, puis tous les chiffres Garmin. */
 export default function ActivityPage() {
@@ -39,9 +40,10 @@ export default function ActivityPage() {
     staleTime: Infinity,
     retry: false,
   });
+  const [cropping, setCropping] = useState(false);
   // Arrivée depuis le milieu de la liste : la page commence en haut
   // (accolades nécessaires : scrollTo renvoie une promesse dans les navigateurs récents, que React prendrait pour un nettoyage)
-  useEffect(() => { window.scrollTo(0, 0); }, [id]);
+  useEffect(() => { window.scrollTo(0, 0); setCropping(false); }, [id]);
 
   const back = () => (window.history.state?.idx > 0 ? navigate(-1) : navigate("/activites"));
   const backButton = <button type="button" className="btn-ghost -ml-2" onClick={back}><ArrowLeft className="h-4 w-4" /> Retour</button>;
@@ -65,12 +67,26 @@ export default function ActivityPage() {
     <div className="space-y-4">
       <div>
         {backButton}
-        <h1 className="mt-1 text-2xl font-bold text-slate-900">{a.notes || label}</h1>
+        <div className="mt-1 flex items-start justify-between gap-3">
+          <h1 className="min-w-0 break-words text-2xl font-bold text-slate-900">{a.notes || label}</h1>
+          {points?.t && !cropping && (
+            <button type="button" className="btn-secondary shrink-0 px-3 py-1.5" onClick={() => setCropping(true)}><Scissors className="h-4 w-4" /> Réduire</button>
+          )}
+        </div>
         <p className="text-sm text-slate-500">
           {sportIcon(key)} {a.notes && a.notes !== label ? `${label} · ` : ""}{formatLong(a.date)}{d?.debut ? ` · ${d.debut.slice(11, 16)}` : ""}{d?.lieu ? ` · ${d.lieu}` : ""}
         </p>
       </div>
 
+      {d?.reduite && !cropping && (
+        <p className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">
+          <span>
+            Activité réduite : {[d.reduite.distance_m ? `${fmt(d.reduite.distance_m / 1000, 2)} km` : null, duration(d.reduite.duree_s)].filter(Boolean).join(" et ")} enlevés.
+            {" "}Calories estimées ; effet d'entraînement et charge comptés par Garmin sur l'activité entière.
+          </span>
+          <button type="button" className="btn-ghost text-xs" onClick={() => setCropping(true)}>Modifier</button>
+        </p>
+      )}
       {d?.disponible && (
         <Card className="!py-3">
           <dl className="grid grid-cols-3 gap-x-3 gap-y-2.5 sm:flex sm:flex-wrap sm:gap-x-8">
@@ -97,15 +113,17 @@ export default function ActivityPage() {
           La carte et les courbes viennent de Garmin : {user.garmin_connected ? "cette activité n'en a pas." : "connecte Garmin dans le Profil pour les récupérer."}
         </p>
       )}
-      {points && Object.keys(points).length > 0 && (
-        <TrackView key={a.id} points={points} splits={track.data?.kilometres ?? null} typeKey={key ?? ""} zones={user.zones_fc?.zones ?? NO_ZONES} />
+      {points && Object.keys(points).length > 0 && (cropping
+        ? <TrackCrop activityId={a.id} typeKey={key ?? ""} onFoot={isOnFoot(key)} onClose={() => setCropping(false)} />
+        : <TrackView key={a.id} activityId={a.id} points={points} breaks={track.data?.coupures ?? NO_BREAKS} splits={track.data?.kilometres ?? null}
+            typeKey={key ?? ""} zones={user.zones_fc?.zones ?? NO_ZONES} onCrop={() => setCropping(true)} />
       )}
       {track.data?.statut === "ok" && !Object.keys(points ?? {}).length && (
         <p className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600">Garmin n'a ni parcours ni courbe pour cette activité.</p>
       )}
 
       <Card>
-        <ActivityContent activity={a} details={details} laps={!track.isLoading} kmShown={track.data?.kilometres?.pas_m === 1000} figures={false} />
+        <ActivityContent activity={a} details={details} laps={!track.isLoading} kmShown={!!track.data?.kilometres} figures={false} />
         <RemoveActivity activity={a} onDone={() => navigate("/activites", { replace: true })} />
       </Card>
     </div>
@@ -113,34 +131,67 @@ export default function ActivityPage() {
 }
 
 const NO_ZONES: { zone: number; min: number }[] = [];
+const NO_BREAKS: number[] = [];
 
-function TrackView({ points, splits, typeKey, zones }: {
+// Longueur de tranche préférée, retenue sur cet appareil : pas la même à pied et à vélo
+const stepKey = (foot: boolean) => (foot ? "frigood_tranche_pied" : "frigood_tranche_velo");
+const NOT_CAR = "frigood_pas_voiture";   // activités où la personne a répondu « Non »
+function stored(key: string): string {
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+function store(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* stockage indisponible */ }
+}
+
+function TrackView({ activityId, points, breaks, splits, typeKey, zones, onCrop }: {
+  activityId: number;
   points: TrackPoints;
+  breaks: number[];
   splits: TrackResponse["kilometres"] | null;
   typeKey: string;
   zones: { zone: number; min: number }[];
+  onCrop: () => void;
 }) {
   const cursor = useMemo(createCursor, []);
   const [picked, setPicked] = useState<number | null>(null);
   const foot = isOnFoot(typeKey);
   const mountain = ["trail", "hiking", "ski", "mountain"].some((k) => typeKey.includes(k));
   const distance = useMemo(() => axis(points.d), [points]);
-  const highlight = useMemo<[number, number] | null>(() => {
-    const s = picked === null ? null : splits?.tranches[picked];
+  const [step, setStep] = useState(() => Number(stored(stepKey(foot))) || 0);
+  const table = splits?.choix?.find((c) => c.pas_m === step) ?? splits;
+  const runs = useMemo(() => (breaks.length ? runsBetween(breaks, points.t?.length ?? 0) : undefined), [breaks, points]);
+  const car = useMemo(() => vehicle(points, typeKey), [points, typeKey]);
+  const [refused, setRefused] = useState(() => stored(NOT_CAR).split(",").includes(String(activityId)));
+  const highlight = useMemo<Run | null>(() => {
+    const s = picked === null ? null : table?.tranches[picked];
     return s && distance ? [nearestIndex(distance, s.de), nearestIndex(distance, s.a)] : null;
-  }, [picked, splits, distance]);
+  }, [picked, table, distance]);
 
   return (
     <>
-      <TrackMap points={points} cursor={cursor} highlight={highlight} onFoot={foot} mountain={mountain} zones={zones} />
+      {car && !refused && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span className="flex items-center gap-2"><CarFront className="h-4 w-4 shrink-0" /> On dirait qu'une partie a été faite en voiture. L'enlever ?</span>
+          <span className="flex gap-1">
+            <button type="button" className="btn-secondary px-3 py-1.5" onClick={onCrop}>Voir</button>
+            <button type="button" className="btn-ghost" onClick={() => { store(NOT_CAR, [...stored(NOT_CAR).split(",").filter(Boolean).slice(-50), activityId].join(",")); setRefused(true); }}>Non</button>
+          </span>
+        </div>
+      )}
+      <TrackMap points={points} cursor={cursor} highlight={highlight} runs={runs} onFoot={foot} mountain={mountain} zones={zones} />
       <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} /></Card>
-      {splits && splits.tranches.length > 1 && <Splits splits={splits} onFoot={foot} picked={picked} onPick={setPicked} />}
+      {splits && table && splits.tranches.length > 1 && (
+        <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} picked={picked} onPick={setPicked}
+          onStep={(s) => { setStep(s); setPicked(null); store(stepKey(foot), String(s)); }} />
+      )}
     </>
   );
 }
 
-function Splits({ splits, onFoot, picked, onPick }: {
-  splits: { pas_m: number; tranches: Split[] };
+function Splits({ splits, choices, onStep, onFoot, picked, onPick }: {
+  splits: SplitTable;
+  choices: SplitTable[];
+  onStep: (pas_m: number) => void;
   onFoot: boolean;
   picked: number | null;
   onPick: (i: number | null) => void;
@@ -152,11 +203,12 @@ function Splits({ splits, onFoot, picked, onPick }: {
   const best = whole.length > 1 ? whole.reduce((a, b) => (speed(b) > speed(a) ? b : a)) : null;
   const hasFc = rows.some((s) => s.fc);
   const hasClimb = rows.some((s) => (s.d_plus ?? 0) >= 3);
-  const one = splits.pas_m === 1000;
   const text = (s: Split) => (onFoot ? pace(1000 / Math.max(speed(s), 0.05)) : fmt(speed(s) * 3.6, 1));
 
   return (
-    <Card title={one ? "Kilomètre par kilomètre" : `Par tranche de ${splits.pas_m / 1000} km`}>
+    <Card title={choices.length > 1 ? "Tranches" : "Kilomètre par kilomètre"} action={choices.length > 1 && (
+      <Segmented value={String(splits.pas_m)} onChange={(v) => onStep(Number(v))} options={choices.map((c) => ({ value: String(c.pas_m), label: `${c.pas_m / 1000} km` }))} />
+    )}>
       <table className="w-full text-left text-sm">
         <thead className="text-xs text-slate-500">
           <tr>
