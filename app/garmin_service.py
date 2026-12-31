@@ -14,6 +14,10 @@ DEFAULT_DAYS = 7           # fenêtre minimale d'une synchronisation normale
 MAX_CATCHUP_DAYS = 30      # rattrapage automatique depuis la dernière journée complète
 MAX_HISTORY_DAYS = 365
 MAX_CONSECUTIVE_FAILURES = 3
+# Toutes les activités du compte : la liste seule, une demande à Garmin pour 100 activités (la santé en coûte 6 par jour)
+ALL_PAGE = 100
+ALL_CALLS = 5              # par appel : l'écran relance pour la suite
+ALL_MAX = 30_000           # garde-fou si Garmin renvoyait toujours quelque chose
 
 DAY_ENDPOINTS = [
     ("stats", "get_stats"),
@@ -340,6 +344,25 @@ def sync_activities(db: Session, user_id: int, raw_activities: list[dict]) -> tu
         imported += 1
     db.commit()
     return imported, skipped
+
+
+def import_all_activities(api, db: Session, user_id: int, start: int, wait) -> dict:
+    """Liste des activités du compte, de la plus récente à la plus ancienne, à partir de la position `start` (sans santé ni tracés).
+    `suite` : position à redemander, None quand tout est lu. Ce qui est déjà enregistré le reste si Garmin s'arrête en route."""
+    imported, oldest, more = 0, None, start
+    for _ in range(ALL_CALLS):
+        wait()
+        page = api.get_activities(more, ALL_PAGE)
+        if isinstance(page, dict):
+            page = page.get("activities") or page.get("activityList") or []
+        if not page:   # une page incomplète n'est pas forcément la dernière
+            return {"imported": imported, "lues": more, "plus_ancienne": oldest, "suite": None}
+        imported += sync_activities(db, user_id, page)[0]
+        more += len(page)
+        oldest = min(filter(None, [oldest, *((a.get("startTimeLocal") or "")[:10] for a in page)]), default=None)
+        if more >= ALL_MAX:
+            return {"imported": imported, "lues": more, "plus_ancienne": oldest, "suite": None}
+    return {"imported": imported, "lues": more, "plus_ancienne": oldest, "suite": more}
 
 
 # ── Fiche d'une activité : lecture du résumé Garmin déjà stocké (aucun appel réseau) ───────

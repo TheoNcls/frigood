@@ -15,7 +15,7 @@ from app import garmin_auto, garmin_crop, garmin_laps, garmin_track, same_route,
 from app.push_service import now_local
 from app.garmin_body import recompute_body_fitness
 from app.garmin_service import (
-    MAX_HISTORY_DAYS, GarminSessionExpired, GarminUnavailable, activity_details, login_with_tokens, recompute_days, run_sync, save_tokens,
+    MAX_HISTORY_DAYS, GarminSessionExpired, GarminUnavailable, activity_details, import_all_activities, login_with_tokens, recompute_days, run_sync, save_tokens,
     unavailable_http,
 )
 
@@ -221,6 +221,7 @@ def fetch_tracks(user_id: int, data: TrackBatch, principal: Principal = Depends(
 def activity_feed(
     user_id: int,
     type_id: int | None = Query(default=None),
+    annee: int | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=50),
     principal: Principal = Depends(get_principal),
@@ -231,6 +232,8 @@ def activity_feed(
     query = db.query(Activity).filter(Activity.user_id == user_id)
     if type_id:
         query = query.filter(Activity.activity_type_id == type_id)
+    if annee:
+        query = query.filter(extract("year", Activity.date) == annee)
     # Le même jour : l'activité la plus tardive d'abord (les numéros Garmin augmentent avec le temps)
     page = (query.order_by(Activity.date.desc(), Activity.garmin_activity_id.desc().nullslast(), Activity.id.desc())
             .offset(offset).limit(limit).all())
@@ -256,11 +259,12 @@ def activity_feed(
 def activity_totals(
     user_id: int,
     type_id: int | None = Query(default=None),
+    annee: int | None = Query(default=None),
     semaines: int = Query(default=12, ge=1, le=53),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ):
-    """Totaux par semaine (la dernière est celle en cours), total de l'année, et sports pratiqués."""
+    """Totaux par semaine (la dernière est celle en cours), total de l'année (`annee`, sinon celle en cours), sports pratiqués et années."""
     check_user_access(principal, user_id)
     today = now_local().date()
     monday = today - timedelta(days=today.weekday())
@@ -279,10 +283,13 @@ def activity_totals(
         start = first + timedelta(weeks=w)
         days = [by_day[d] for d in (start + timedelta(days=i) for i in range(7)) if d in by_day]
         weeks.append({"debut": start, **total([sum(c) for c in zip(*days)] if days else None)})
-    year = db.query(*sums).filter(*mine, extract("year", Activity.date) == today.year, Activity.date <= today).one()
+    of_year = extract("year", Activity.date)
+    year = db.query(*sums).filter(*mine, of_year == (annee or today.year), Activity.date <= today).one()
+    years = db.query(of_year, func.count(Activity.id)).filter(*mine).group_by(of_year).order_by(of_year.desc())
     types = (db.query(ActivityType.id, ActivityType.nom, func.count(Activity.id)).join(Activity, Activity.activity_type_id == ActivityType.id)
-             .filter(Activity.user_id == user_id).group_by(ActivityType.id, ActivityType.nom).order_by(func.count(Activity.id).desc(), ActivityType.nom))
-    return {"semaines": weeks, "annee": {"annee": today.year, **total(year)}, "types": [{"id": i, "nom": n, "nombre": c} for i, n, c in types]}
+             .filter(Activity.user_id == user_id, *([of_year == annee] if annee else [])).group_by(ActivityType.id, ActivityType.nom).order_by(func.count(Activity.id).desc(), ActivityType.nom))
+    return {"semaines": weeks, "annee": {"annee": annee or today.year, **total(year)}, "types": [{"id": i, "nom": n, "nombre": c} for i, n, c in types],
+            "annees": [{"annee": int(y), "nombre": c} for y, c in years]}
 
 
 @router.get("/users/{user_id}/activities/records")
@@ -408,6 +415,22 @@ def garmin_sync(
         return run_sync(api, db, user, today, history_days)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Erreur Garmin : {str(e)}")
+
+
+@router.post("/users/{user_id}/garmin_activities")
+def garmin_all_activities(user_id: int, start: int = Query(default=0, ge=0), principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Toutes les activités du compte Garmin, même anciennes, par lots : rappeler avec `suite` tant qu'il n'est pas vide."""
+    check_user_access(principal, user_id)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    api = _open_garmin(user, db)
+    try:
+        return import_all_activities(api, db, user_id, start, lambda: garmin_laps.space_calls(user_id))
+    except Exception as e:
+        raise _garmin_failure(e, db, "la suite des activités")
+    finally:
+        save_tokens(user, api, db)
 
 
 @router.post("/users/{user_id}/garmin_sync_open")

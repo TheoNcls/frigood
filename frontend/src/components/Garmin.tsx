@@ -3,11 +3,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Unplug, Watch } from "lucide-react";
 import { ApiError, api } from "../api/client";
 import { useActivities, useActivityTypes, useDailyStatsRange } from "../api/queries";
-import type { GarminSyncResult, User } from "../api/types";
+import type { GarminAllActivities, GarminSyncResult, User } from "../api/types";
 import { useAuth, useCurrentUser } from "../auth/AuthContext";
 import { useToast } from "./Toast";
 import { Card, Field } from "./ui";
-import { addDays, formatShort, toISODate, todayISO } from "../lib/dates";
+import { addDays, formatFull, formatShort, toISODate, todayISO } from "../lib/dates";
 import { activityLabel } from "../lib/activity";
 import { fmt } from "../lib/nutrition";
 
@@ -172,7 +172,7 @@ export function GarminSettingsCard() {
       setMfa("");
       toast(
         `${res.imported} activité(s) importée(s), ${res.stats_days} jour(s) de données santé synchronisé(s)` +
-        (res.remaining_days > 0 ? ` — ${res.remaining_days} jour(s) restant(s) : utilise « Récupérer l'historique »` : ""),
+        (res.remaining_days > 0 ? ` — ${res.remaining_days} jour(s) restant(s) : utilise « Récupérer l'historique de santé »` : ""),
       );
       invalidate();
       await refreshUser();
@@ -340,6 +340,62 @@ function GarminImportSession({ open, onImported }: { open: boolean; onImported: 
 
 const HISTORY_OPTIONS = [30, 90, 180, 365];
 
+/** Toutes les activités depuis le début du compte Garmin : la liste seulement, bien plus rapide que les données de santé. */
+function AllActivities() {
+  const user = useCurrentUser();
+  const { refreshUser } = useAuth();
+  const toast = useToast();
+  const invalidate = useInvalidateSport();
+  const [progress, setProgress] = useState<{ lues: number; plus_ancienne: string | null } | null>(null);
+
+  const load = useMutation({
+    mutationFn: async () => {
+      let imported = 0;
+      let oldest: string | null = null;
+      let next: number | null = 0;
+      setProgress({ lues: 0, plus_ancienne: null });
+      while (next !== null) {
+        const res: GarminAllActivities = await api(`/users/${user.id}/garmin_activities`, { method: "POST", query: { start: next } });
+        imported += res.imported;
+        oldest = res.plus_ancienne ?? oldest;
+        setProgress({ lues: res.lues, plus_ancienne: oldest });
+        next = res.suite;
+      }
+      return { imported, oldest };
+    },
+    onSuccess: (r) => toast(
+      (r.imported ? `${fmt(r.imported)} activité${r.imported > 1 ? "s" : ""} ajoutée${r.imported > 1 ? "s" : ""}` : "Tu avais déjà toutes tes activités") +
+      (r.oldest ? `, la plus ancienne est du ${formatFull(r.oldest)}` : ""),
+    ),
+    onError: async (e) => {
+      const code = e instanceof ApiError ? e.message : "";
+      toast(code === "SESSION_GARMIN_EXPIREE" ? "Session Garmin expirée, reconnecte-toi"
+        : code === "GARMIN_BLOQUE" ? "Garmin bloque les demandes pour le moment. Ce qui est déjà récupéré est gardé : relance dans une heure."
+        : `${e.message}. Ce qui est déjà récupéré est gardé : tu peux relancer.`, "error");
+      if (code === "SESSION_GARMIN_EXPIREE") await refreshUser();
+    },
+    onSettled: () => { invalidate(); setProgress(null); },
+  });
+
+  return (
+    <div className="space-y-2">
+      <div className="font-medium text-slate-700">Toutes mes activités</div>
+      <p className="text-xs text-slate-500">
+        Depuis le début de ton compte Garmin, même il y a des années. Compte une à deux minutes pour 2 000 activités, en gardant l'appli ouverte.
+        Le parcours d'une ancienne sortie arrive quand tu l'ouvres.
+      </p>
+      <button className="btn-secondary" disabled={load.isPending} onClick={() => load.mutate()}>
+        {load.isPending ? "Récupération…" : "Récupérer toutes mes activités"}
+      </button>
+      {progress && (
+        <p className="text-xs text-slate-600" role="status">
+          {progress.lues ? <>{fmt(progress.lues)} activités lues{progress.plus_ancienne && <>, jusqu'au {formatFull(progress.plus_ancienne)}</>}…</> : "Lecture de tes activités…"}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function GarminMoreOptions({ top, bottom }: { top?: ReactNode; bottom?: ReactNode }) {
   const user = useCurrentUser();
   const { refreshUser } = useAuth();
@@ -407,9 +463,13 @@ function GarminMoreOptions({ top, bottom }: { top?: ReactNode; bottom?: ReactNod
       <summary className="cursor-pointer font-medium text-slate-600">Plus d'options</summary>
       <div className="mt-3 space-y-4">
         {top}
+        <AllActivities />
         <div className="space-y-2">
-          <div className="font-medium text-slate-700">Récupérer l'historique</div>
-          <p className="text-xs text-slate-500">Comble les jours manquants ou incomplets sur la période. Compte environ une minute par mois.</p>
+          <div className="font-medium text-slate-700">Récupérer l'historique de santé</div>
+          <p className="text-xs text-slate-500">
+            Sommeil, pas, cœur… : comble les jours manquants ou incomplets sur la période. Compte environ une minute par mois.
+            Un an au plus : la santé demande beaucoup plus d'appels, et Garmin bloque quand il y en a trop.
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <select className="input w-auto" value={days} disabled={history.isPending} onChange={(e) => setDays(Number(e.target.value))}>
               {HISTORY_OPTIONS.map((d) => <option key={d} value={d}>{d === 365 ? "1 an" : `${d} jours`}</option>)}

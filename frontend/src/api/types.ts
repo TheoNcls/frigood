@@ -292,6 +292,8 @@ export interface ActivityTotals {
   semaines: (ActivityTotal & { debut: string })[];
   annee: ActivityTotal & { annee: number };
   types: { id: number; nom: string; nombre: number }[];
+  /** Années avec des activités, la plus récente d'abord */
+  annees: { annee: number; nombre: number }[];
 }
 
 /** Objectif d'un jour, sport compris si la personne l'a choisi */
@@ -523,6 +525,16 @@ export interface ReceiptProduct {
   prix_unite: "article" | "kg" | null;
   prix_date: string | null;
   historique: { date: string; prix: number; prix_unite: "article" | "kg" }[];
+}
+
+/** Import de toutes les activités, par lots */
+export interface GarminAllActivities {
+  imported: number;
+  /** Activités lues depuis le début */
+  lues: number;
+  plus_ancienne: string | null;
+  /** Position à redemander ; null : tout est lu */
+  suite: number | null;
 }
 
 export interface GarminSyncResult {

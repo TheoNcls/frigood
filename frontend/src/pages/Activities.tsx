@@ -22,16 +22,19 @@ export default function Activities() {
   // Le sport choisi est dans l'adresse : gardé en revenant d'une sortie
   const [params, setParams] = useSearchParams();
   const typeId = Number(params.get("sport")) || undefined;
+  const year = Number(params.get("annee")) || undefined;
+  const choose = (sport?: number, annee?: number) =>
+    setParams({ ...(sport ? { sport: String(sport) } : {}), ...(annee ? { annee: String(annee) } : {}) }, { replace: true });
 
   const totals = useQuery({
-    queryKey: ["activities", "totals", user.id, typeId],
-    queryFn: () => api<ActivityTotals>(`/users/${user.id}/activities/totals`, { query: { type_id: typeId } }),
+    queryKey: ["activities", "totals", user.id, typeId, year],
+    queryFn: () => api<ActivityTotals>(`/users/${user.id}/activities/totals`, { query: { type_id: typeId, annee: year } }),
     placeholderData: keepPreviousData,
   });
   const feed = useInfiniteQuery({
-    queryKey: ["activities", "feed", user.id, typeId],
+    queryKey: ["activities", "feed", user.id, typeId, year],
     queryFn: ({ pageParam }) => api<{ total: number; activites: ActivityFeedItem[] }>(`/users/${user.id}/activities/feed`,
-      { query: { type_id: typeId, offset: pageParam, limit: PAGE } }),
+      { query: { type_id: typeId, annee: year, offset: pageParam, limit: PAGE } }),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const n = pages.reduce((s, p) => s + p.activites.length, 0);
@@ -45,14 +48,21 @@ export default function Activities() {
       <PageHeader title="Activité" subtitle="Tes activités en détail, avec la carte et les courbes"
         action={<Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>} />
 
-      {(totals.data?.types.length ?? 0) > 1 && (
+      {((totals.data?.annees.length ?? 0) > 1 || year) && (
+        <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(typeId, Number(e.target.value) || undefined)}>
+          <option value="">Toutes les années</option>
+          {totals.data?.annees.map((a) => <option key={a.annee} value={a.annee}>{a.annee} ({a.nombre})</option>)}
+        </select>
+      )}
+
+      {((totals.data?.types.length ?? 0) > 1 || typeId) && (
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
           <div className="flex gap-2 pb-1" role="group" aria-label="Sport">
             {[{ id: undefined, nom: "Tous", nombre: null }, ...totals.data!.types].map((t) => (
               <button key={t.id ?? "tous"} type="button" aria-pressed={t.id === typeId}
                 className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-sm font-medium transition ${
                   t.id === typeId ? "border-brand-600 bg-brand-600 text-white" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
-                onClick={() => setParams(t.id ? { sport: String(t.id) } : {}, { replace: true })}>
+                onClick={() => choose(t.id, year)}>
                 {t.nom}{t.nombre !== null && <span className={t.id === typeId ? "text-white/80" : "text-slate-400"}> {t.nombre}</span>}
               </button>
             ))}
@@ -60,7 +70,8 @@ export default function Activities() {
         </div>
       )}
 
-      {totals.data && totals.data.types.length > 0 && <Volume totals={totals.data} stale={totals.isPlaceholderData} />}
+      {totals.data && totals.data.types.length > 0 && (year ? <YearTotal total={totals.data.annee} stale={totals.isPlaceholderData} />
+        : <Volume totals={totals.data} stale={totals.isPlaceholderData} />)}
 
       {feed.isLoading ? <Spinner /> : feed.error ? <ErrorMessage error={feed.error} /> : !items.length ? (
         <Card><Empty>Aucune activité. Connecte Garmin dans le Profil, ou ajoute une activité depuis l'Agenda.</Empty></Card>
@@ -133,6 +144,19 @@ function Volume({ totals, stale }: { totals: ActivityTotals; stale: boolean }) {
           return <span key={w.debut} className="flex w-0 flex-1 justify-center whitespace-nowrap">{before !== parseISODate(w.debut).getMonth() ? month : ""}</span>;
         })}
       </div>
+    </Card>
+  );
+}
+
+/** Une année choisie : ses totaux, à la place des 12 dernières semaines. */
+function YearTotal({ total, stale }: { total: ActivityTotals["annee"]; stale: boolean }) {
+  return (
+    <Card title={`Année ${total.annee}`} className={`transition-opacity ${stale ? "opacity-60" : ""}`}>
+      <dl className="flex flex-wrap gap-x-8 gap-y-2">
+        {[["Activités", fmt(total.nombre)], ...(Object.keys(MEASURES) as Measure[]).filter((m) => MEASURES[m].value(total) > 0).map((m) => [MEASURES[m].label, MEASURES[m].text(MEASURES[m].value(total))])].map(([label, text]) => (
+          <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="text-xl font-bold text-slate-900">{text}</dd></div>
+        ))}
+      </dl>
     </Card>
   );
 }
