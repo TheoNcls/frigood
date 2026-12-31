@@ -775,3 +775,84 @@ export interface RecipeProposal {
   ingredients: CreatorIngredient[];
   conseils: string;
 }
+
+export interface YearTotal {
+  nombre: number;
+  /** Jours avec au moins une activité */
+  jours: number;
+  duree_min: number;
+  /** Distance et dénivelé : sports d'endurance seulement */
+  distance_km: number;
+  denivele_m: number;
+}
+
+export interface YearHighlight {
+  id: number;
+  date: string;
+  nom: string;
+  type: string;
+  cle: string | null;
+  km: number;
+  min: number;
+  d_plus: number;
+  kcal: number;
+  titres: { titre: string; record: boolean }[];
+  apercu: [number, number][] | null;
+}
+
+export interface YearRecord extends RecordEntry {
+  sport: string;
+  libelle: string;
+  metres: number;
+  velo: boolean;
+  avant: RecordEntry;
+}
+
+/** Page « Ton année » */
+export interface YearReviewData {
+  annee: number;
+  /** Dernier jour compté */
+  jusqua: string;
+  terminee: boolean;
+  annees: number[];
+  total: YearTotal;
+  /** Année précédente à la même date ; null si elle n'est pas entière */
+  avant: YearTotal | null;
+  mois: YearTotal[];
+  par_annee: (YearTotal & { annee: number })[];
+  rythme: {
+    /** Minutes de sport par jour */
+    minutes: Record<string, number>;
+    serie: { jours: number; debut: string; fin: string } | null;
+    semaine: { debut: string; duree_min: number } | null;
+    /** 0 = lundi */
+    jour_prefere: number | null;
+  };
+  sports: (YearTotal & { nom: string; cle: string | null; endurance: boolean })[];
+  /** La plus grosse sortie en premier */
+  temps_forts: YearHighlight[];
+  /** Meilleurs temps battus dans l'année */
+  records: YearRecord[];
+  /** Une partie semble faite en voiture */
+  a_verifier: { id: number; date: string; nom: string }[];
+  parcours: { total: number; lignes: { id: number; ligne: [number, number][] }[] };
+  repas: {
+    jours: number;
+    repas: number;
+    differents: number;
+    cuisines: number;
+    plats: { nom: string; fois: number }[];
+    aliments: { nom: string; fois: number }[];
+    /** Sur les jours où le midi et le soir sont notés */
+    moyenne: { jours: number; kcal: number; proteines_g: number } | null;
+  } | null;
+  sante: {
+    pas?: { jours: number; moyenne: number; avant: number | null; total: number; record: { date: string; pas: number } };
+    sommeil_h?: { jours: number; moyenne: number; avant: number | null };
+    bpm_repos?: { jours: number; moyenne: number; avant: number | null };
+    vo2max?: { debut: { date: string; valeur: number }; fin: { date: string; valeur: number } };
+  };
+  habitudes: { nom: string; emoji: string | null; fois: number }[];
+  /** Parcours pas encore lus par le serveur */
+  en_attente: number;
+}

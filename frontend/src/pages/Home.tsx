@@ -2,6 +2,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { OverdueTasks, TodayTasks, UpcomingImportant } from "../components/Tasks";
 import DaySummary from "../components/DaySummary";
 import WeekStrip from "../components/WeekStrip";
+import YearBanner from "../components/YearBanner";
 import { AlertTriangle, Footprints, Target } from "lucide-react";
 import { useCurrentUser } from "../auth/AuthContext";
 import {
@@ -56,6 +57,8 @@ export default function Home() {
         <h1 className="text-2xl font-bold text-slate-900 sm:text-3xl">Bonjour, {user.nom} 👋</h1>
         <p className="mt-1 text-sm text-slate-500">{formatLong(today)}</p>
       </header>
+
+      <YearBanner />
 
       {user.nutrition_active && expiring.length > 0 && (
         <Link to="/frigo?onglet=contenu" className="flex items-start gap-3 rounded-2xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-800">

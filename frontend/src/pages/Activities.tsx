@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Map as MapIcon, Trophy } from "lucide-react";
+import { Check, Map as MapIcon, PartyPopper, Trophy } from "lucide-react";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { ActivityFeedItem, ActivityTotals } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { errorText } from "../components/ActivityLaps";
+import TrackThumb from "../components/TrackThumb";
 import { useToast } from "../components/Toast";
 import { Card, Empty, ErrorMessage, PageHeader, Segmented, Spinner } from "../components/ui";
 import { activityLabel, duration, pace, sportIcon } from "../lib/activity";
@@ -52,7 +53,12 @@ export default function Activities() {
   return (
     <div className="space-y-4">
       <PageHeader title="Activité" subtitle="Tes activités en détail, avec la carte et les courbes"
-        action={<Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>} />
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>
+            <Link to="/annee" className="btn-secondary px-3 py-1.5"><PartyPopper className="h-4 w-4 text-brand-600" /> Ton année</Link>
+          </div>
+        } />
 
       {((totals.data?.annees.length ?? 0) > 1 || year) && (
         <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(asked, Number(e.target.value) || undefined)}>
@@ -246,32 +252,5 @@ function FeedCard({ activity: a }: { activity: ActivityFeedItem }) {
         </dl>
       </div>
     </Link>
-  );
-}
-
-/** Forme du parcours, dessinée ici : aucun appel à un fournisseur de cartes pour la liste. */
-function TrackThumb({ line, icon }: { line: [number, number][] | null; icon: string }) {
-  const path = useMemo(() => {
-    if (!line || line.length < 2) return null;
-    const squeeze = Math.cos((line[0][0] * Math.PI) / 180);
-    const pts = line.map(([lat, lon]) => [lon * squeeze, -lat]);
-    const xs = pts.map((p) => p[0]);
-    const ys = pts.map((p) => p[1]);
-    const [x0, y0] = [Math.min(...xs), Math.min(...ys)];
-    const [w, h] = [Math.max(...xs) - x0, Math.max(...ys) - y0];
-    const k = 76 / Math.max(w, h, 1e-6);
-    const at = pts.map(([x, y]) => [50 + (x - x0 - w / 2) * k, 50 + (y - y0 - h / 2) * k]);
-    return { d: at.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(""), start: at[0], end: at[at.length - 1] };
-  }, [line]);
-  return (
-    <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-brand-50 text-3xl" aria-hidden>
-      {path ? (
-        <svg viewBox="0 0 100 100" className="h-full w-full">
-          <path d={path.d} fill="none" stroke="#e5642a" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
-          <circle cx={path.end[0]} cy={path.end[1]} r={4} fill="#0f172a" stroke="#fff" strokeWidth={1.5} />
-          <circle cx={path.start[0]} cy={path.start[1]} r={4} fill="#059669" stroke="#fff" strokeWidth={1.5} />
-        </svg>
-      ) : icon}
-    </div>
   );
 }
