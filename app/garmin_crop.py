@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.garmin_service import FASTEST_SPLITS
 from app.garmin_track import number, preview, smooth
-from app.models import Activity, ActivityTrack
+from app.models import Activity, ActivityTrack, SegmentEffort
 
 MIN_LEFT_S = 60
 MARK = "frigoodReduite"   # dans le résumé corrigé : ce qui a été retiré
@@ -295,5 +295,7 @@ def apply_cuts(db: Session, activity: Activity, track: ActivityTrack, cuts) -> N
         track.coupes = json.dumps(cuts, separators=(",", ":"))
     small = preview(cut_points(points, cuts)[0] if cuts else points)
     track.apercu = json.dumps(small, separators=(",", ":")) if small else None
-    track.resume = None   # recalculé à la prochaine lecture
+    # Recalculés à la prochaine lecture ; les passages sur les segments n'ont plus les mêmes points
+    track.resume = track.carte = track.segments_vus = None
+    db.query(SegmentEffort).filter(SegmentEffort.activity_id == activity.id).delete(synchronize_session=False)
     db.commit()

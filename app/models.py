@@ -340,6 +340,37 @@ class ActivityTrack(Base):
     coupes = Column(Text, nullable=True)
     original = Column(Text, nullable=True)
     resume = Column(Text, nullable=True)    # JSON : meilleurs temps et tracé régulier (voir track_resume) ; vide : à calculer
+    carte = Column(Text, nullable=True)     # JSON : tracé simplifié pour la carte de toutes les sorties ; vide : à calculer
+    segments_vus = Column(Integer, nullable=True)   # dernier segment cherché dans cette sortie (voir segments) ; vide : aucun
+
+
+class Segment(Base):
+    """Bout de parcours choisi par la personne, pour comparer tous ses passages (voir segments)."""
+    __tablename__ = "segments"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    nom = Column(String(80), nullable=False)
+    sport = Column(String(50), nullable=False)      # famille de sport : course, velo, marche… ou type Garmin
+    ligne = Column(Text, nullable=False)            # JSON : [[lat, lon, altitude], …] à pas régulier
+    distance_m = Column(Float, nullable=False)
+    d_plus_m = Column(Float, nullable=True)
+    pente = Column(Float, nullable=True)            # moyenne, en %
+
+
+class SegmentEffort(Base):
+    """Un passage sur un segment, retrouvé dans une sortie."""
+    __tablename__ = "segment_efforts"
+
+    id = Column(Integer, primary_key=True)
+    segment_id = Column(Integer, ForeignKey("segments.id", ondelete="CASCADE"), nullable=False, index=True)
+    activity_id = Column(Integer, ForeignKey("activities.id", ondelete="CASCADE"), nullable=False, index=True)
+    de = Column(Integer, nullable=False)            # premier et dernier point, parmi ceux affichés
+    a = Column(Integer, nullable=False)
+    secondes = Column(Float, nullable=False)
+    fc = Column(Integer, nullable=True)
+    watts = Column(Integer, nullable=True)
 
 
 class DailyStat(Base):

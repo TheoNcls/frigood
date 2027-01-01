@@ -4,7 +4,8 @@ Tout vient des résumés Garmin déjà en base (aucun appel à Garmin) ; pour le
 des parcours déjà récupérés (voir track_resume).
 """
 import json
-from datetime import timedelta
+import math
+from datetime import date, timedelta
 from statistics import median
 
 from sqlalchemy.orm import Session, joinedload, undefer
@@ -22,6 +23,9 @@ BIKE_LENGTHS = (5000, 10_000, 20_000, 40_000, 100_000)
 RUN_FLOORS = {1000: 130, 5000: 750, 10_000: 1560, 21098: 3380, 42195: 7170}
 MAX_KMH = {"course": 24, "marche": 14, "velo": 60, "natation": 8}
 PODIUM = 3
+# Même garde-fou pour les meilleures allures tenues : (jusqu'à cette durée en secondes, mètres par seconde au plus). En vélo, les descentes comptent
+HOLD_LIMITS = {"course": ((300, 7.7), (1200, 6.7), (math.inf, 6.4)), "velo": ((300, 25), (1200, 18), (math.inf, 16.7))}
+MAX_WATTS = 2000
 
 MIN_STEADY_S, MIN_STEADY_M = 20 * 60, 3000
 FLAT_M_PER_KM = 15        # au-delà, l'allure brute ne se compare plus (sauf allure ajustée à la pente)
@@ -129,6 +133,44 @@ def records(db: Session, user_id: int, rows: list[dict], sport: str) -> tuple[li
     if sport != "natation":
         out.append(_record("d_plus", "Plus grand dénivelé", "m+", [(r, r["d_plus"]) for r in mine if r["d_plus"] >= 30], lowest=False))
     return [r for r in out if r], [{"id": r["id"], "date": r["date"], "nom": r["nom"]} for r in reversed(aside)]
+
+
+def holds(db: Session, user_id: int, rows: list[dict], sport: str, today: date) -> dict | None:
+    """Meilleure allure (ou puissance) tenue pendant 1 min, 5 min, 1 h…, par période : 12 derniers mois, 12 d'avant, chaque année, et depuis le début."""
+    if sport not in HOLD_LIMITS:
+        return None
+    mine = {r["id"]: r for r in rows if r["sport"] == sport and not suspicious(r)}
+    limits = HOLD_LIMITS[sport]
+    measures: dict[str, list[tuple[dict, dict[int, float]]]] = {"vitesse": [], "plat": [], "watts": []}
+    for id_, text in (db.query(ActivityTrack.activity_id, ActivityTrack.resume).filter(ActivityTrack.activity_id.in_(mine), ActivityTrack.resume.isnot(None))):
+        kept = json.loads(text)
+        for key, source in (("vitesse", "tenues"), ("plat", "tenues_plat")):
+            speeds = {int(s): m / int(s) for s, m in (kept.get(source) or {}).items()}
+            fast = {s for s, v in speeds.items() if v > next(top for until, top in limits if s <= until)}
+            if speeds and not any(s >= 300 for s in fast):   # trop vite pendant plusieurs minutes : une partie en voiture, rien ne compte
+                measures[key].append((mine[id_], {s: v for s, v in speeds.items() if s not in fast}))
+        if sport == "velo" and kept.get("watts"):
+            measures["watts"].append((mine[id_], {int(s): w for s, w in kept["watts"].items() if w <= MAX_WATTS}))
+    year = timedelta(days=365)
+    periods = [("12m", "12 derniers mois", today - year, today), ("12m_avant", "12 mois d'avant", today - 2 * year, today - year)]
+    periods += [(str(y), str(y), date(y - 1, 12, 31), date(y, 12, 31)) for y in sorted({r["date"].year for r in mine.values()}, reverse=True)]
+    periods.append(("toujours", "Depuis le début", date.min, today))
+    out = []
+    for key, found in measures.items():
+        shown = []
+        for code, name, after, until in periods:
+            best: dict[int, tuple[float, dict]] = {}
+            for r, values in found:
+                if after < r["date"] <= until:
+                    for s, v in values.items():
+                        if s not in best or v > best[s][0]:
+                            best[s] = (v, r)
+            if best:
+                shown.append({"cle": code, "nom": name, "valeurs": [{"duree_s": s, "valeur": round(v, 3), "id": r["id"], "date": r["date"], "nom": r["nom"]}
+                                                                   for s, (v, r) in sorted(best.items())]})
+        if shown:
+            out.append({"cle": key, "periodes": shown})
+    return {"mesures": out} if out else None
 
 
 def _resting_hr(db: Session, user: User) -> float:

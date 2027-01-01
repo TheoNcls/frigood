@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CarFront, Scissors } from "lucide-react";
+import { ArrowLeft, CarFront, Flag, Scissors } from "lucide-react";
 import { ApiError, api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { Activity, RoutePassage } from "../api/types";
@@ -9,6 +9,7 @@ import { useCurrentUser } from "../auth/AuthContext";
 import { ActivityContent, RemoveActivity, keyFigures, useActivityDetails } from "../components/ActivityDetail";
 import { ActivityGear } from "../components/ActivityGear";
 import { errorText } from "../components/ActivityLaps";
+import { CrossedSegments, KeepSegmentModal, useActivitySegments } from "../components/ActivitySegments";
 import { ByTerrain, Climbs, Hold } from "../components/Relief";
 import { RecordBadges, SameRoute, useActivityMarks } from "../components/SameRoute";
 import TrackCharts from "../components/TrackCharts";
@@ -138,6 +139,7 @@ export default function ActivityPage() {
   );
 }
 
+const MIN_SEGMENT_M = 300;   // même limite que le serveur
 const NO_ZONES: { zone: number; min: number }[] = [];
 const NO_BREAKS: number[] = [];
 const NO_PASSAGES: RoutePassage[] = [];
@@ -165,7 +167,15 @@ function TrackView({ activityId, points, breaks, splits, relief, typeKey, zones,
 }) {
   const cursor = useMemo(createCursor, []);
   const [picked, setPicked] = useState<number | null>(null);
-  const [climb, setClimb] = useState<number | null>(null);   // une tranche ou une montée, jamais les deux
+  const [climb, setClimb] = useState<number | null>(null);   // une tranche, une montée ou un segment : jamais deux à la fois
+  const [passage, setPassage] = useState<number | null>(null);
+  const pick = (what: { slice?: number | null; climb?: number | null; passage?: number | null }) => {
+    setPicked(what.slice ?? null);
+    setClimb(what.climb ?? null);
+    setPassage(what.passage ?? null);
+  };
+  const segments = useActivitySegments(activityId).data;
+  const [keeping, setKeeping] = useState<{ run: Run; name: string } | null>(null);
   const [zoom, setZoom] = useState<Run | null>(null);   // partie des courbes affichée, montrée aussi sur la carte
   const foot = isOnFoot(typeKey);
   const mountain = ["trail", "hiking", "ski", "mountain"].some((k) => typeKey.includes(k));
@@ -177,10 +187,25 @@ function TrackView({ activityId, points, breaks, splits, relief, typeKey, zones,
   const [refused, setRefused] = useState(() => stored(NOT_CAR).split(",").includes(String(activityId)));
   // Sur du plat, la VAP répète l'allure : ni deuxième courbe, ni colonne
   const vap = !!splits?.tranches.some((s) => s.vap_s_km && s.a - s.de >= 500 && Math.abs(s.vap_s_km - (s.duree_s / (s.a - s.de)) * 1000) >= 5);
+  const crossed = segments?.segments.find((s) => s.passage.id === passage)?.passage;
   const highlight = useMemo<Run | null>(() => {
+    if (crossed) return [crossed.de, crossed.a];
     const s = climb !== null ? relief?.montees[climb] : picked === null ? null : table?.tranches[picked];
     return s && distance ? [nearestIndex(distance, s.de), nearestIndex(distance, s.a)] : null;
-  }, [climb, relief, picked, table, distance]);
+  }, [crossed, climb, relief, picked, table, distance]);
+
+  /** Garder cette partie comme segment ; si c'en est déjà un, l'ouvrir. */
+  function keep(run: Run | null, name: string) {
+    if (!run || !distance || !points.lat || !segments?.possible || distance[run[1]] - distance[run[0]] < MIN_SEGMENT_M) return null;
+    const near = (i: number, j: number) => Math.abs(distance[i] - distance[j]) < 60;
+    const known = segments.segments.find((s) => near(s.passage.de, run[0]) && near(s.passage.a, run[1]));
+    return known ? <Link to={`/activites/segments/${known.id}`} className="btn-secondary gap-1.5 px-2.5 py-1 text-xs"><Flag className="h-3.5 w-3.5 text-emerald-600" /> Voir le segment</Link>
+      : <button type="button" className="btn-secondary gap-1.5 px-2.5 py-1 text-xs" onClick={() => setKeeping({ run, name })}><Flag className="h-3.5 w-3.5 text-emerald-600" /> Garder comme segment</button>;
+  }
+  const km = (i: number) => fmt(distance![i] / 1000, 1);
+  const climbed = climb === null ? null : relief?.montees[climb];
+  const portion = (run: Run | null) => (run && distance ? `Du km ${km(run[0])} au km ${km(run[1])}` : "");
+  const chosenName = climbed ? `Montée de ${fmt(climbed.d_plus)} m` : portion(highlight);
 
   return (
     <>
@@ -194,15 +219,19 @@ function TrackView({ activityId, points, breaks, splits, relief, typeKey, zones,
         </div>
       )}
       <TrackMap points={points} cursor={cursor} highlight={highlight ?? zoom} runs={runs} onFoot={foot} mountain={mountain} zones={zones} />
-      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} vap={vap} onZoom={setZoom} /></Card>
+      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} vap={vap} onZoom={setZoom} action={keep(zoom ?? highlight, zoom ? portion(zoom) : chosenName)} /></Card>
+      {segments && <CrossedSegments segments={segments.segments} picked={passage} onPick={(id) => pick({ passage: id })} />}
+      {keeping && distance && (
+        <KeepSegmentModal activityId={activityId} run={keeping.run} name={keeping.name} facts={`${portion(keeping.run)}, soit ${fmt((distance[keeping.run[1]] - distance[keeping.run[0]]) / 1000, 2)} km`} onClose={() => setKeeping(null)} />
+      )}
       {splits && table && splits.tranches.length > 1 && (
-        <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} vap={vap} picked={picked} onPick={(i) => { setPicked(i); setClimb(null); }}
+        <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} vap={vap} picked={picked} onPick={(i) => pick({ slice: i })} action={picked !== null && keep(highlight, chosenName)}
           onStep={(s) => { setStep(s); setPicked(null); store(stepKey(foot), String(s)); }} />
       )}
       {relief && (
         <>
           <div className="grid items-start gap-4 empty:hidden lg:grid-cols-2 lg:[&>*:only-child]:col-span-2">
-            <Climbs relief={relief} picked={climb} onPick={(i) => { setClimb(i); setPicked(null); }} />
+            <Climbs relief={relief} picked={climb} onPick={(i) => pick({ climb: i })} action={climb !== null && keep(highlight, chosenName)} />
             <ByTerrain relief={relief} />
           </div>
           <Hold activityId={activityId} relief={relief} />
@@ -213,7 +242,7 @@ function TrackView({ activityId, points, breaks, splits, relief, typeKey, zones,
   );
 }
 
-function Splits({ splits, choices, onStep, onFoot, vap, picked, onPick }: {
+function Splits({ splits, choices, onStep, onFoot, vap, picked, onPick, action }: {
   splits: SplitTable;
   choices: SplitTable[];
   onStep: (pas_m: number) => void;
@@ -221,6 +250,7 @@ function Splits({ splits, choices, onStep, onFoot, vap, picked, onPick }: {
   vap: boolean;
   picked: number | null;
   onPick: (i: number | null) => void;
+  action: ReactNode;
 }) {
   const speed = (s: Split) => (s.duree_s ? (s.a - s.de) / s.duree_s : 0);
   const rows = splits.tranches;
@@ -267,6 +297,7 @@ function Splits({ splits, choices, onStep, onFoot, vap, picked, onPick }: {
           ))}
         </tbody>
       </table>
+      {action && <div className="mt-2">{action}</div>}
       <p className="mt-2 text-xs text-slate-500">{best && "En foncé : la portion la plus rapide. "}{hardest?.vap_s_km && hardest !== best && `En tenant compte de la pente : ${splits.pas_m === 1000 ? `le km ${until(hardest)}` : `du km ${hardest.de / 1000} au km ${until(hardest)}`} (VAP ${pace(hardest.vap_s_km)}). `}Touche une ligne pour la voir sur la carte et sur les courbes.</p>
     </Card>
   );

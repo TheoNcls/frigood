@@ -1,4 +1,5 @@
 import { pace } from "./activity";
+import type { FitnessData } from "./fitness";
 import { fmt } from "./nutrition";
 
 /** Mesures suivies : mêmes clés que le serveur (app/wellness.py). */
@@ -45,6 +46,7 @@ export interface WellnessData {
   objectifs: { kcal?: number | null; proteines?: number | null };
   courbes: Curve[];
   charge: { points: { date: string; semaine: number; habitude: number }[] } | null;
+  forme: FitnessData | null;
   semaine_type: { cle: MeasureKey; jours: number[] }[];
   liens: HealthLink[];
   manque: HealthLink[];

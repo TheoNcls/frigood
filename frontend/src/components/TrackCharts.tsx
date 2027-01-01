@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ZoomIn, ZoomOut } from "lucide-react";
 import { clock, pace } from "../lib/activity";
 import { fmt } from "../lib/nutrition";
@@ -65,13 +65,15 @@ const DRAG_PX = 8;   // en dessous, la souris a juste cliqué
  * Courbes de la sortie, une par mesure et sur le même axe : le curseur est commun, et suit la carte.
  * Zoom : tirer à la souris, écarter deux doigts, pincer le pavé tactile, ou les boutons ; `onZoom` reçoit la partie affichée.
  */
-export default function TrackCharts({ points, cursor, highlight, onFoot, vap = false, onZoom }: {
+export default function TrackCharts({ points, cursor, highlight, onFoot, vap = false, onZoom, action }: {
   points: TrackPoints;
   cursor: Cursor;
   highlight: Run | null;
   onFoot: boolean;
   vap?: boolean;
   onZoom?: (part: Run | null) => void;
+  /** Bouton à côté de la portion choisie ou affichée */
+  action?: ReactNode;
 }) {
   const axes = useMemo(() => ({ distance: axis(points.d), temps: axis(points.t) }), [points]);
   const [wanted, setWanted] = useState<"distance" | "temps">("distance");
@@ -263,7 +265,8 @@ export default function TrackCharts({ points, cursor, highlight, onFoot, vap = f
       {(part || aim) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-1.5 text-xs text-slate-700">
           {part ? <PartSummary points={points} part={part} onFoot={onFoot} vap={vap} /> : <span>Une portion est choisie.</span>}
-          <span className="flex gap-1">
+          <span className="flex flex-wrap gap-1">
+            {action}
             {aim && <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => show(xs[aim[0]], xs[aim[1]])}>Zoomer sur la portion</button>}
             {part && <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={reset}>Tout voir</button>}
           </span>

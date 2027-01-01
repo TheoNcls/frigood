@@ -1,38 +1,30 @@
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Footprints, HeartPulse, Map as MapIcon, PartyPopper, Trophy } from "lucide-react";
+import { Flag, Footprints, HeartPulse, Map as MapIcon, PartyPopper, Trophy } from "lucide-react";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { ActivityFeedItem, ActivityTotals } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { GearAlerts } from "../components/ActivityGear";
 import { errorText } from "../components/ActivityLaps";
+import SportChips, { YearSelect } from "../components/SportChips";
 import TrackThumb from "../components/TrackThumb";
 import { useToast } from "../components/Toast";
 import { Card, Empty, ErrorMessage, PageHeader, Segmented, Spinner } from "../components/ui";
 import { activityLabel, duration, pace, sportIcon } from "../lib/activity";
 import { addDays, formatShort, parseISODate } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
+import { ALL, useSportFilter } from "../lib/useSportFilter";
 
-const ENDURANCE = "endurance";
-const ALL = "tout";
 const PAGE = 20;
 const BATCH = 10;   // même limite que le serveur
 
 /** Onglet Activité : volume par semaine, puis toutes les activités avec l'aperçu de leur parcours. */
 export default function Activities() {
   const user = useCurrentUser();
-  // Les sports choisis sont dans l'adresse : gardés en revenant d'une sortie. Rien : les sports d'endurance
-  const [params, setParams] = useSearchParams();
-  const asked = params.get("sport") ?? "";
-  const picked = asked === ALL ? [] : asked.split(",").map(Number).filter((n) => n > 0);
-  const mode = picked.length ? "choix" : asked === ALL ? ALL : ENDURANCE;
-  const sports = mode === "choix" ? picked.join(",") : mode === ALL ? undefined : ENDURANCE;
-  const year = Number(params.get("annee")) || undefined;
-  const choose = (sport: string, annee?: number) =>
-    setParams({ ...(sport ? { sport } : {}), ...(annee ? { annee: String(annee) } : {}) }, { replace: true });
-  const toggle = (id: number) => choose((picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id]).join(","), year);
+  const filter = useSportFilter();
+  const { asked, mode, sports, year } = filter;
 
   const totals = useQuery({
     queryKey: ["activities", "totals", user.id, sports, year],
@@ -49,6 +41,7 @@ export default function Activities() {
       return last.activites.length && n < last.total ? n : undefined;
     },
   });
+  const { search } = useLocation();   // la carte s'ouvre avec les mêmes sports et la même année
   const items = useMemo(() => feed.data?.pages.flatMap((p) => p.activites) ?? [], [feed.data]);
 
   return (
@@ -57,6 +50,8 @@ export default function Activities() {
         action={
           <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
             <Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records</Link>
+            <Link to="/activites/segments" className="btn-secondary px-3 py-1.5"><Flag className="h-4 w-4 text-emerald-600" /> Segments</Link>
+            <Link to={{ pathname: "/activites/carte", search }} className="btn-secondary px-3 py-1.5"><MapIcon className="h-4 w-4 text-brand-600" /> Ta carte</Link>
             <Link to="/forme" className="btn-secondary px-3 py-1.5"><HeartPulse className="h-4 w-4 text-rose-500" /> Forme et santé</Link>
             <Link to="/activites/materiel" className="btn-secondary px-3 py-1.5"><Footprints className="h-4 w-4 text-sky-600" /> Matériel</Link>
             <Link to="/annee" className="btn-secondary px-3 py-1.5"><PartyPopper className="h-4 w-4 text-brand-600" /> Ton année</Link>
@@ -64,16 +59,9 @@ export default function Activities() {
         } />
       <GearAlerts />
 
-      {((totals.data?.annees.length ?? 0) > 1 || year) && (
-        <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(asked, Number(e.target.value) || undefined)}>
-          <option value="">Toutes les années</option>
-          {totals.data?.annees.map((a) => <option key={a.annee} value={a.annee}>{a.annee} ({a.nombre})</option>)}
-        </select>
-      )}
+      <YearSelect totals={totals.data} filter={filter} />
 
-      {totals.data && (totals.data.types.length > 1 || asked) && (
-        <SportChips totals={totals.data} mode={mode === ENDURANCE && !totals.data.a_endurance ? ALL : mode} picked={picked} onMode={(m) => choose(m === ALL ? ALL : "", year)} onToggle={toggle} />
-      )}
+      {totals.data && (totals.data.types.length > 1 || asked) && <SportChips totals={totals.data} filter={filter} />}
 
       {totals.data && totals.data.types.length > 0 && (year ? <YearTotal total={totals.data.annee} stale={totals.isPlaceholderData} />
         : <Volume totals={totals.data} stale={totals.isPlaceholderData} />)}
@@ -96,39 +84,6 @@ export default function Activities() {
           )}
         </>
       )}
-    </div>
-  );
-}
-
-/** Endurance, tout, ou un ou plusieurs sports au choix : chaque appui ajoute ou enlève un sport. */
-function SportChips({ totals, mode, picked, onMode, onToggle }: {
-  totals: ActivityTotals;
-  mode: string;
-  picked: number[];
-  onMode: (mode: typeof ALL | typeof ENDURANCE) => void;
-  onToggle: (id: number) => void;
-}) {
-  const endurance = totals.types.filter((t) => t.endurance).reduce((n, t) => n + t.nombre, 0);
-  const chip = (on: boolean, light = false) => `shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 text-sm font-medium transition ${
-    on ? "border-brand-600 bg-brand-600 text-white" : light ? "border-brand-500/50 bg-brand-50 text-brand-700 hover:bg-brand-100" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`;
-  const count = (on: boolean, n: number) => <span className={on ? "text-white/80" : "opacity-60"}> {n}</span>;
-  return (
-    <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-      <div className="flex gap-2 pb-1 sm:flex-wrap" role="group" aria-label="Sports : un ou plusieurs">
-        {totals.a_endurance && (
-          <button type="button" aria-pressed={mode === ENDURANCE} className={chip(mode === ENDURANCE)} onClick={() => onMode(ENDURANCE)}>Endurance{count(mode === ENDURANCE, endurance)}</button>
-        )}
-        <button type="button" aria-pressed={mode === ALL} className={chip(mode === ALL)} onClick={() => onMode(ALL)}>Tout{count(mode === ALL, totals.total)}</button>
-        <span className="my-1 w-px shrink-0 bg-slate-300" aria-hidden />
-        {totals.types.map((t) => {
-          const on = picked.includes(t.id);
-          return (
-            <button key={t.id} type="button" aria-pressed={on} className={chip(on, mode === ENDURANCE && t.endurance)} onClick={() => onToggle(t.id)}>
-              {on && <Check className="-ml-0.5 mr-1 inline h-3.5 w-3.5" />}{t.nom}{count(on, t.nombre)}
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 }

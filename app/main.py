@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from app import push_service
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import ingredients, recipes, nutriments, users, meal_logs, activity_types, activities, fridge, tasks, push, body, coach, admin, habits, recipe_creator, workout_creator, receipts, objectifs, annee, courses, materiel, forme
+from app.routers import ingredients, recipes, nutriments, users, meal_logs, activity_types, activities, fridge, tasks, push, body, coach, admin, habits, recipe_creator, workout_creator, receipts, objectifs, annee, courses, materiel, forme, parcours
 
 logging.basicConfig(level=logging.INFO)
 
@@ -55,6 +55,7 @@ app.include_router(annee.router)
 app.include_router(courses.router)
 app.include_router(materiel.router)
 app.include_router(forme.router)
+app.include_router(parcours.router)
 
 @app.get("/")
 def root():

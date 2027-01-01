@@ -6,6 +6,8 @@ import { CartesianGrid, ComposedChart, Line, ResponsiveContainer, Scatter, Toolt
 import { api } from "../api/client";
 import type { RecordEntry, SportRecord, SportRecords } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
+import BestCurve from "../components/BestCurve";
+import FetchTracks from "../components/FetchTracks";
 import { Card, Empty, ErrorMessage, PageHeader, Segmented, Spinner } from "../components/ui";
 import { pace } from "../lib/activity";
 import { daysBetween, formatFull, parseISODate } from "../lib/dates";
@@ -52,11 +54,8 @@ export default function Records() {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {data.records.map((r) => <RecordCard key={r.cle} record={r} sport={data.sport!} />)}
           </div>
-          {data.sans_parcours > 0 && (
-            <p className="text-sm text-slate-500">
-              Vélo : les meilleurs temps se lisent dans les parcours récupérés. {data.sans_parcours} sortie{data.sans_parcours > 1 ? "s n'ont" : " n'a"} pas encore le sien : récupère-les depuis l'onglet Activité.
-            </p>
-          )}
+          {data.tenues && <BestCurve key={data.sport} data={data.tenues} sport={data.sport} />}
+          <FetchTracks missing={data.sans_parcours} why={data.sport === "velo" ? "elles ne comptent ni dans les meilleurs temps, ni dans les vitesses tenues." : "elles ne comptent pas encore dans les allures tenues."} />
           {data.progression && <Progress data={data.progression} />}
           <p className="text-xs text-slate-500">
             Le tapis, le vélo d'intérieur et le vélo électrique ne comptent pas : leurs distances ou leurs vitesses ne se comparent pas à l'extérieur.

@@ -324,16 +324,17 @@ def activity_records(user_id: int, sport: str | None = Query(default=None), prin
     counts = {s: sum(r["sport"] == s for r in rows) for s in sport_records.SPORTS}
     sports = [{"cle": s, "nom": sport_records.SPORTS[s], "nombre": n} for s, n in sorted(counts.items(), key=lambda c: -c[1]) if n]
     if not sports:
-        return {"sports": [], "sport": None, "records": [], "a_verifier": [], "progression": None, "en_attente": 0, "sans_parcours": 0}
+        return {"sports": [], "sport": None, "records": [], "a_verifier": [], "progression": None, "tenues": None, "en_attente": 0, "sans_parcours": {"nombre": 0, "ids": []}}
     chosen = sport if counts.get(sport or "") else sports[0]["cle"]
     found, aside = sport_records.records(db, user_id, rows, chosen)
     return {
         "sports": sports, "sport": chosen, "records": found, "a_verifier": aside,
         "progression": sport_records.progress(db, user, rows) if chosen == "course" else None,
+        "tenues": sport_records.holds(db, user_id, rows, chosen, now_local().date()),
         "en_attente": waiting,
-        # Vélo : les meilleurs temps ne se lisent que dans les parcours récupérés
-        "sans_parcours": garmin_track.missing_tracks(db, user_id).filter(Activity.id.in_([r["id"] for r in rows if r["sport"] == "velo"])).count()
-        if chosen == "velo" else 0,
+        # Les allures tenues, et les meilleurs temps à vélo, ne se lisent que dans les parcours récupérés
+        "sans_parcours": garmin_track.missing_summary(db, user_id, Activity.id.in_([r["id"] for r in rows if r["sport"] == chosen]))
+        if chosen in sport_records.HOLD_LIMITS else {"nombre": 0, "ids": []},
     }
 
 

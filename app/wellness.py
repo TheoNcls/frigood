@@ -13,13 +13,14 @@ from statistics import fmean, median, quantiles, variance
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
-from app import sport_records
+from app import plan, sport_records
 from app.coach import _meal_totals
 from app.models import (
     Activity, BodyComposition, DailyStat, FitnessMetric, MealLog, Preparation, PreparationIngredient, Recipe, RecipeIngredient, User,
 )
 
 DAY = timedelta(days=1)
+FITNESS_DAYS, FATIGUE_DAYS = 42, 7
 NOW_DAYS, BEFORE_DAYS = 28, 84         # « maintenant » : 4 semaines ; « avant » : les 12 semaines d'avant
 MONTHLY_AFTER = 550                    # période plus longue : un point par mois au lieu d'un par semaine
 LATE_HOUR = 20                         # séance « du soir » : finie après cette heure
@@ -216,6 +217,34 @@ def _load(load: Values, today: date, start: date) -> dict | None:
     total = lambda d, days: sum(load.get(d - timedelta(days=i), 0) for i in range(days))
     days = [today - timedelta(days=i) for i in range(0, (today - begin).days + 1, step)][::-1]
     return {"points": [{"date": d, "semaine": round(total(d, 7)), "habitude": round(total(d, 28) / 4)} for d in days]}
+
+
+def _fitness(load: Values, today: date, start: date) -> dict | None:
+    """Forme (charge moyenne récente, sur 6 semaines), fatigue (sur 1 semaine) et fraîcheur, la différence : modèle de Banister.
+
+    Les moyennes oublient peu à peu : chaque jour compte un peu moins que le suivant."""
+    first = min(load, default=None)
+    if first is None:
+        return None
+    ready = first + timedelta(days=FITNESS_DAYS)   # avant, le point de départ supposé compte encore trop
+    if ready > today - timedelta(days=14):
+        return {"points": [], "pret_le": ready + timedelta(days=14)}
+    fitness = fatigue = sum(load.get(first + timedelta(days=i), 0) for i in range(NOW_DAYS)) / NOW_DAYS
+    slow, fast = 1 - math.exp(-1 / FITNESS_DAYS), 1 - math.exp(-1 / FATIGUE_DAYS)
+    days = []
+    for i in range((today - first).days + 1):
+        d = first + timedelta(days=i)
+        fitness += (load.get(d, 0) - fitness) * slow
+        fatigue += (load.get(d, 0) - fatigue) * fast
+        if d >= ready:
+            days.append({"date": d, "forme": round(fitness, 1), "fatigue": round(fatigue, 1)})
+    begin = max(start, ready)
+    step = 1 if (today - begin).days <= 190 else 7
+    top = max(days, key=lambda p: p["forme"])
+    before = today - timedelta(days=NOW_DAYS)
+    return {"points": [p for p in days if p["date"] >= begin and (today - p["date"]).days % step == 0], "maintenant": days[-1],
+            "avant": next((p["forme"] for p in days if p["date"] == before), None), "meilleure": top,
+            "habitude": round(sum(load.get(today - timedelta(days=i), 0) for i in range(NOW_DAYS)) / NOW_DAYS, 1)}
 
 
 def _week_profile(series: dict[str, Values], sport: Values, start: date, today: date) -> list[dict]:
@@ -432,9 +461,12 @@ def overview(db: Session, user: User, months: int, today: date) -> dict:
         load[s["date"]] += s["charge"]
     order = ("allure", "vo2max", "repos", "vfc", "sommeil", "score", "coucher", "stress", "pas", "poids", "kcal", "proteines")
     curves = [_volume(sport, today, start, monthly), *(_curve(k, series.get(k, {}), today, start, monthly) for k in order)]
+    fitness = _fitness(load, today, start)
+    if fitness and (last := plan.last_day(user, today)):
+        fitness["objectif"] = last
     links = sorted(_links(series, sessions, dinners, start, today), key=lambda link: -_rank(link))
     return {
         "depuis": start, "par_mois": monthly, "fc_allure": runs.get("fc"), "objectifs": {"kcal": user.calories_cible, "proteines": user.proteines_cible} if user.nutrition_active else {},
-        "courbes": [c for c in curves if c], "charge": _load(load, today, start), "semaine_type": _week_profile(series, sport, start, today),
+        "courbes": [c for c in curves if c], "charge": _load(load, today, start), "forme": fitness, "semaine_type": _week_profile(series, sport, start, today),
         "liens": [link for link in links if _rank(link) >= 0], "manque": [link for link in links if _rank(link) < 0],
     }

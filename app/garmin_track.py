@@ -265,6 +265,12 @@ def missing_tracks(db: Session, user_id: int):
             .order_by(Activity.date.desc(), Activity.id.desc()))
 
 
+def missing_summary(db: Session, user_id: int, *where) -> dict:
+    """Combien de sorties sans parcours, et les premières à demander à Garmin."""
+    query = missing_tracks(db, user_id).filter(*where)
+    return {"nombre": query.count(), "ids": [a.id for a in query.limit(BATCH_CALLS)]}
+
+
 def fetch_recent(api, db: Session, user: User, today: date) -> int:
     """À la synchro, si l'onglet Activité est affiché : les toutes dernières sorties."""
     if not user.activites_active:

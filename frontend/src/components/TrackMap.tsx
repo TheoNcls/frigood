@@ -4,6 +4,7 @@ import "leaflet/dist/leaflet.css";
 import { Maximize2, Minimize2, Mountain } from "lucide-react";
 import { pace } from "../lib/activity";
 import { BASES, END, HIGHLIGHT, START, inFrance, type BaseKey, type MapLines, type PlacedPoint } from "../lib/mapBases";
+import { baseLayer } from "../lib/leafletBase";
 import { fmt } from "../lib/nutrition";
 import { TERRAINS, quantile, smooth, type Cursor, type Run, type TrackPoints } from "../lib/track";
 import { useToast } from "./Toast";
@@ -169,18 +170,7 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
   useEffect(() => {
     const m = map.current;
     if (!m) return;
-    const b = BASES[flatBase];
-    const layer = L.tileLayer(b.url, { attribution: b.credit, maxZoom: 19, maxNativeZoom: b.zoom });
-    // Un carreau non reçu resterait gris : redemandé deux fois, un peu plus tard
-    const tries = new WeakMap<HTMLImageElement, number>();
-    layer.on("tileerror", ({ tile }: L.TileErrorEvent) => {
-      const n = tries.get(tile) ?? 0;
-      if (n >= 2) return;
-      tries.set(tile, n + 1);
-      const { src } = tile;
-      window.setTimeout(() => { if (tile.isConnected) tile.src = src; }, 1500 * (n + 1));
-    });
-    layer.addTo(m);
+    const layer = baseLayer(BASES[flatBase]).addTo(m);
     return () => { layer.remove(); };
   }, [flatBase, placed]);
 

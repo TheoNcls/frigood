@@ -248,6 +248,22 @@ class TrackBatch(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=50)
 
 
+class SegmentName(BaseModel):
+    nom: str = Field(min_length=1, max_length=80)
+
+    @field_validator("nom")
+    @classmethod
+    def _strip_nom(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Donne un nom")
+        return v.strip()
+
+
+class SegmentCreate(SegmentName):
+    de: int = Field(ge=0)   # premier et dernier point, parmi ceux affichés (sans les portions retirées)
+    a: int = Field(ge=0)
+
+
 # --- DailyStat ---
 
 class DailyStatRead(BaseModel):

@@ -1,3 +1,5 @@
+import type { MissingTracks } from "../lib/segments";
+
 export interface User {
   id: number;
   nom: string;
@@ -476,8 +478,21 @@ export interface SportRecords {
     recent: number | null;
     avant: number | null;
   } | null;
+  /** Meilleures allures ou puissances tenues ; null pour la marche et la natation */
+  tenues: BestEfforts | null;
   en_attente: number;
-  sans_parcours: number;
+  /** Sorties de ce sport sans parcours : elles ne comptent ni dans les allures tenues, ni dans les meilleurs temps à vélo */
+  sans_parcours: MissingTracks;
+}
+
+export interface BestEffort { duree_s: number; /** m/s, ou watts */ valeur: number; id: number; date: string; nom: string }
+export interface BestEfforts {
+  mesures: {
+    /** plat : vitesse ramenée au plat (course) */
+    cle: "vitesse" | "plat" | "watts";
+    /** 12m, 12m_avant, une année, toujours */
+    periodes: { cle: string; nom: string; valeurs: BestEffort[] }[];
+  }[];
 }
 
 /** Un passage sur le même parcours */

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TrendingUp } from "lucide-react";
 import { clock, duration, pace } from "../lib/activity";
@@ -9,7 +10,7 @@ import { Card } from "./ui";
 const km = (m: number) => fmt(m / 1000, 1);
 
 /** Montées de la sortie, avec la vitesse ascensionnelle. Une montée touchée se voit sur la carte et sur les courbes. */
-export function Climbs({ relief, picked, onPick }: { relief: Relief; picked: number | null; onPick: (i: number | null) => void }) {
+export function Climbs({ relief, picked, onPick, action }: { relief: Relief; picked: number | null; onPick: (i: number | null) => void; action?: ReactNode }) {
   const climbs = relief.montees;
   if (!climbs.length) return null;
   const best = climbs.length > 1 ? climbs.reduce((a, b) => ((b.vam ?? 0) > (a.vam ?? 0) ? b : a)) : null;
@@ -33,6 +34,7 @@ export function Climbs({ relief, picked, onPick }: { relief: Relief; picked: num
                 </span>
               )}
             </button>
+            {picked === i && action && <div className="px-2 pb-2">{action}</div>}
           </li>
         ))}
       </ul>

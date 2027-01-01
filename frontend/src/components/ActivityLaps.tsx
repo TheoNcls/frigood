@@ -247,7 +247,7 @@ function VerdictMark({ verdict }: { verdict?: Verdict | null }) {
 function Section({ children }: { children: ReactNode }) {
   return (
     <div>
-      <div className="mb-2 text-sm font-semibold text-slate-700">Segments</div>
+      <div className="mb-2 text-sm font-semibold text-slate-700">Tours</div>
       {children}
     </div>
   );

@@ -375,6 +375,12 @@ def _d_plus(activity: Activity) -> int:
         return 0
 
 
+def last_day(user: User, today: date) -> date | None:
+    """Fin du dernier bloc du plan : le jour de l'objectif, s'il est encore devant."""
+    blocks = dated_jalons(user.plan_objectifs, user.plan_ecrit_le or today) if (user.plan_objectifs or "").strip() else []
+    return blocks[-1]["fin"] if blocks and blocks[-1]["fin"] > today else None
+
+
 def current_milestone(db: Session, user: User, today: date) -> dict | None:
     """Jalon (bloc) en cours, ou le prochain, et où on en est : km et D+ de la semaine, plus longue sortie du bloc."""
     if not (user.plan_objectifs or "").strip():

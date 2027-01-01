@@ -6,6 +6,7 @@ import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, Responsiv
 import { api } from "../api/client";
 import type { User } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
+import FitnessCard from "../components/FitnessCard";
 import { Card, Empty, ErrorMessage, PageHeader, Segmented, Spinner } from "../components/ui";
 import { pace } from "../lib/activity";
 import { formatFull, parseISODate } from "../lib/dates";
@@ -118,6 +119,7 @@ function ThemeView({ data, theme, curves, user }: { data: WellnessData; theme: T
         <Card><Empty>{theme === "repas" ? "Note ton déjeuner et ton dîner pendant quelques semaines : tes courbes et leurs liens avec le sport et le sommeil apparaîtront ici."
           : "Pas encore de mesure : elles viennent de ta montre Garmin."}</Empty></Card>
       )}
+      {theme === "sport" && data.forme && <FitnessCard data={data.forme} />}
       <div className="grid items-start gap-4 lg:grid-cols-2">
         {shown.map((c) => (
           <CurveCard key={c.cle} curve={c} monthly={data.par_mois}
@@ -125,7 +127,8 @@ function ThemeView({ data, theme, curves, user }: { data: WellnessData; theme: T
             subtitle={c.cle === "allure" && data.fc_allure ? `à ${data.fc_allure} bpm` : undefined}
             more={c.cle === "allure" && user.activites_active ? <Link to="/activites/records?sport=course" className="font-medium text-brand-700 underline">Voir chaque course</Link> : undefined} />
         ))}
-        {theme === "sport" && data.charge && <LoadCard points={data.charge.points} />}
+        {/* Avant d'avoir assez de semaines pour la forme et la fatigue : la charge, plus simple */}
+        {theme === "sport" && data.charge && !data.forme?.points.length && <LoadCard points={data.charge.points} />}
         {weekday.length > 0 && <div className="space-y-4">{weekday.map((w) => <WeekdayCard key={w.cle} measure={w.cle} values={w.jours} />)}</div>}
       </div>
 
