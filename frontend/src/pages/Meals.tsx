@@ -3,9 +3,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Repeat2, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useFridge, useIngredients, useMealLogs, useRecipes } from "../api/queries";
-import type { MealLog, MealLogCreate, Moment, TypeMesure } from "../api/types";
+import type { Ingredient, MealLog, MealLogCreate, Moment, TypeMesure } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import FoodPicker from "../components/FoodPicker";
+import { FoodName, FoodSheetModal } from "../components/FoodSheet";
 import FoodThumb from "../components/FoodThumb";
 import MealIdeas from "../components/MealIdeas";
 import Modal from "../components/Modal";
@@ -16,7 +17,7 @@ import DayNutritionTiles from "../components/DayNutrition";
 import { Card, Empty, ErrorMessage, Field, PageHeader, Segmented, Spinner } from "../components/ui";
 import { formatLong, todayISO } from "../lib/dates";
 import {
-  MOMENTS, MOMENT_LABELS, defaultMoment, describeLog, fmt, logMacros,
+  MOMENTS, MOMENT_LABELS, defaultMoment, describeLog, fmt, logMacros, logParts,
 } from "../lib/nutrition";
 import { usePickerIngredients, useUsageCounts } from "../lib/usage";
 
@@ -45,6 +46,7 @@ export default function Meals() {
   const [notes, setNotes] = useState("");
   const [scanning, setScanning] = useState(false);
   const [deleting, setDeleting] = useState<MealLog | null>(null);
+  const [sheet, setSheet] = useState<Ingredient | null>(null);   // fiche d'aliment ouverte
 
   // Plat du frigo dont on prend une part (disparaît du frigo quand il est terminé)
   const dish = dishId ? (fridge.data ?? []).find((f) => f.id === dishId && f.recipe_id) : undefined;
@@ -148,6 +150,7 @@ export default function Meals() {
         </Suspense>
       )}
       {preparing && <PrepareRecipeModal eatNow={{ date, moment }} onClose={() => setPreparing(false)} onDone={() => setDishId(null)} />}
+      {sheet && <FoodSheetModal ingredient={sheet} onClose={() => setSheet(null)} />}
       {deleting && (
         <Modal title="Supprimer ce repas ?" onClose={() => setDeleting(null)}>
           <p className="text-sm text-slate-600">
@@ -276,6 +279,7 @@ export default function Meals() {
               {logs.map((log) => {
                 const m = logMacros(log, ingredients.byId, recipes.byId);
                 const ing = log.ingredient_id ? ingredients.byId.get(log.ingredient_id) : undefined;
+                const { nom, quantite: amount } = logParts(log, ingredients.byId, recipes.byId);
                 // Refaire une recette : il faut encore un plat préparé au frigo
                 const noDish = !!log.recipe_id && !fridgeRecIds.has(log.recipe_id);
                 return (
@@ -288,7 +292,7 @@ export default function Meals() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium text-slate-900">
-                        {describeLog(log, ingredients.byId, recipes.byId)}
+                        {ing ? <FoodName ingredient={ing} onOpen={setSheet} /> : nom} {amount}
                         <span className="badge ml-2 bg-slate-100 align-middle text-slate-600">{MOMENT_LABELS[log.moment] ?? log.moment}</span>
                       </div>
                       <div className="text-xs text-slate-500">

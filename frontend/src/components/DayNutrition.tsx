@@ -1,9 +1,10 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { useIngredients, useNutriments, useRecipes } from "../api/queries";
 import type { Ingredient, MealLog } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { contributions, dayNutrients, foodsWithout, nutrientDecimals, type FoodPart } from "../lib/nutrients";
-import { MOMENT_LABELS, describeLog, fmt, totalMacros } from "../lib/nutrition";
+import { MOMENT_LABELS, describeLog, fmt, logParts, totalMacros } from "../lib/nutrition";
+import { FoodName, FoodSheetModal } from "./FoodSheet";
 import FoodThumb from "./FoodThumb";
 import Modal from "./Modal";
 import { TargetNote, useTargets } from "./SportNutrition";
@@ -104,6 +105,7 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
   const ingredients = useIngredients();
   const recipes = useRecipes();
   const [view, setView] = useState<"plats" | "ingredients">("plats");
+  const [sheet, setSheet] = useState<Ingredient | null>(null);
   const { entries, missing } = useMemo(
     () => contributions(logs, ingredients.byId, recipes.byId, measure.per100),
     [logs, ingredients.byId, recipes.byId, measure],
@@ -129,6 +131,9 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
   const none = view === "plats"
     ? entries.filter((e) => !significant(e.amount) && e.parts.length).map((e) => describeLog(e.log, ingredients.byId, recipes.byId))
     : byIngredient.filter((p) => !significant(p.amount)).map((p) => p.ing.nom);
+
+  // À la place du détail, pas par-dessus : en fermant la fiche, on retrouve le détail où on l'avait laissé
+  if (sheet) return <FoodSheetModal ingredient={sheet} onClose={() => setSheet(null)} />;
 
   return (
     <Modal title={measure.label} onClose={onClose}>
@@ -163,7 +168,9 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
                 <Row
                   key={log.id}
                   thumb={<FoodThumb nom={ing?.nom ?? recipes.byId.get(log.recipe_id ?? -1)?.nom ?? ""} categorie={ing?.categorie} imageUrl={ing?.image_url} recipe={!!log.recipe_id} />}
-                  title={describeLog(log, ingredients.byId, recipes.byId)}
+                  title={ing
+                    ? <><FoodName ingredient={ing} onOpen={setSheet} /> {logParts(log, ingredients.byId, recipes.byId).quantite}</>
+                    : describeLog(log, ingredients.byId, recipes.byId)}
                   sub={<>
                     {MOMENT_LABELS[log.moment] ?? log.moment}
                     {detail.length > 0 && <> · dont {detail.map((p) => `${p.ing.nom} ${value(p.amount)}`).join(", ")}</>}
@@ -177,7 +184,7 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
               <Row
                 key={p.ing.id}
                 thumb={<FoodThumb nom={p.ing.nom} categorie={p.ing.categorie} imageUrl={p.ing.image_url} />}
-                title={p.ing.nom}
+                title={<FoodName ingredient={p.ing} onOpen={setSheet} />}
                 sub={`${fmt(p.grams)} ${p.ing.unite} mangés`}
                 amount={value(p.amount)}
                 pct={share(p.amount, total)}
@@ -190,7 +197,9 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
         {none.length > 0 && <p className="text-xs text-slate-500">N'en apportent pas : {none.join(", ")}</p>}
         {missing.length > 0 && (
           <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            Valeur inconnue pour {missing.map((f) => f.nom).join(", ")} : le total est partiel. Complète la fiche dans le Catalogue.
+            Valeur inconnue pour {missing.map((f, i) => (
+              <Fragment key={f.id}>{i > 0 && ", "}<FoodName ingredient={f} onOpen={setSheet} /></Fragment>
+            ))} : le total est partiel. Appuie sur un nom pour ouvrir sa fiche.
           </p>
         )}
       </div>
@@ -200,7 +209,7 @@ function Breakdown({ measure, logs, dateLabel, onClose }: { measure: Measure; lo
 
 function Row({ thumb, title, sub, amount, pct, width }: {
   thumb: ReactNode;
-  title: string;
+  title: ReactNode;
   sub: ReactNode;
   amount: string;
   pct: string;

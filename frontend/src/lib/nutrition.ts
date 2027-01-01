@@ -87,15 +87,23 @@ export function totalMacros(logs: MealLog[], ingredients: Map<number, Ingredient
   return logs.reduce((acc, log) => addMacros(acc, logMacros(log, ingredients, recipes)), ZERO);
 }
 
-export function describeLog(log: MealLog, ingredients: Map<number, Ingredient>, recipes: Map<number, Recipe>): string {
+/** Un repas noté, en deux morceaux : le nom et la quantité. */
+export function logParts(log: MealLog, ingredients: Map<number, Ingredient>, recipes: Map<number, Recipe>): { nom: string; quantite: string } {
   const q = log.quantite ?? 0;
   if (log.recipe_id) {
     const r = recipes.get(log.recipe_id);
-    return `${r?.nom ?? "?"}${log.preparation?.adaptee ? " (ma version)" : ""} × ${fmt(q || 1, 1)} portion(s)`;
+    return { nom: `${r?.nom ?? "?"}${log.preparation?.adaptee ? " (ma version)" : ""}`, quantite: `× ${fmt(q || 1, 1)} portion(s)` };
   }
   const ing = log.ingredient_id ? ingredients.get(log.ingredient_id) : undefined;
-  if (log.type_mesure === "unite") return `${ing?.nom ?? "?"} × ${fmt(q, 1)} unité(s)`;
-  return `${ing?.nom ?? "?"} ${fmt(q)} ${ing?.unite ?? "g"}`;
+  return {
+    nom: ing?.nom ?? "?",
+    quantite: log.type_mesure === "unite" ? `× ${fmt(q, 1)} unité(s)` : `${fmt(q)} ${ing?.unite ?? "g"}`,
+  };
+}
+
+export function describeLog(log: MealLog, ingredients: Map<number, Ingredient>, recipes: Map<number, Recipe>): string {
+  const { nom, quantite } = logParts(log, ingredients, recipes);
+  return `${nom} ${quantite}`;
 }
 
 export function fmt(n: number, decimals = 0): string {

@@ -12,11 +12,11 @@ export const SOURCE_LABELS: Record<string, string> = {
   import: "Import Excel",
 };
 
-/** Rafraîchit tout le catalogue : les recettes embarquent les ingrédients, donc on invalide ensemble. */
+/** Rafraîchit tout le catalogue : les recettes embarquent les ingrédients, donc on invalide ensemble (« fridge » : idées de repas comprises). */
 export function useInvalidateCatalog() {
   const queryClient = useQueryClient();
   return () => {
-    for (const key of ["ingredients", "recipes", "nutriments", "activity_types"]) {
+    for (const key of ["ingredients", "recipes", "nutriments", "activity_types", "fridge"]) {
       queryClient.invalidateQueries({ queryKey: [key] });
     }
   };
