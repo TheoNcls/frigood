@@ -41,7 +41,7 @@ def meal_suggestions(user_id: int, moment: Literal["matin", "midi", "soir", "sna
 
 @router.get("/users/{user_id}/budget")
 def food_budget(user_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """Dépenses des 12 derniers mois d'après les tickets, et évolution des prix."""
+    """Dépenses de chaque mois d'après les tickets, et évolution des prix."""
     _user(db, user_id, principal)
     return budget.overview(db, user_id, now_local().date())
 

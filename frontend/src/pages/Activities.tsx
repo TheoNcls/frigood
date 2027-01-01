@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Map as MapIcon, PartyPopper, Trophy } from "lucide-react";
+import { Check, Footprints, HeartPulse, Map as MapIcon, PartyPopper, Trophy } from "lucide-react";
 import { api } from "../api/client";
 import { useActivityTypes } from "../api/queries";
 import type { ActivityFeedItem, ActivityTotals } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
+import { GearAlerts } from "../components/ActivityGear";
 import { errorText } from "../components/ActivityLaps";
 import TrackThumb from "../components/TrackThumb";
 import { useToast } from "../components/Toast";
@@ -54,11 +55,14 @@ export default function Activities() {
     <div className="space-y-4">
       <PageHeader title="Activité" subtitle="Tes activités en détail, avec la carte et les courbes"
         action={
-          <div className="flex flex-wrap gap-2">
-            <Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records et progression</Link>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+            <Link to="/activites/records" className="btn-secondary px-3 py-1.5"><Trophy className="h-4 w-4 text-amber-500" /> Records</Link>
+            <Link to="/forme" className="btn-secondary px-3 py-1.5"><HeartPulse className="h-4 w-4 text-rose-500" /> Forme et santé</Link>
+            <Link to="/activites/materiel" className="btn-secondary px-3 py-1.5"><Footprints className="h-4 w-4 text-sky-600" /> Matériel</Link>
             <Link to="/annee" className="btn-secondary px-3 py-1.5"><PartyPopper className="h-4 w-4 text-brand-600" /> Ton année</Link>
           </div>
         } />
+      <GearAlerts />
 
       {((totals.data?.annees.length ?? 0) > 1 || year) && (
         <select className="input w-auto" aria-label="Année" value={year ?? ""} onChange={(e) => choose(asked, Number(e.target.value) || undefined)}>
@@ -147,7 +151,7 @@ function Volume({ totals, stale }: { totals: ActivityTotals; stale: boolean }) {
   const others = (Object.keys(MEASURES) as Measure[]).filter((m) => m !== measure);
 
   return (
-    <Card title="12 semaines" className={`transition-opacity ${stale ? "opacity-60" : ""}`}
+    <Card title="12 semaines" className={`transition-opacity [&>div:first-child]:flex-wrap ${stale ? "opacity-60" : ""}`}
       action={<Segmented value={measure} onChange={setMeasure} options={(Object.keys(MEASURES) as Measure[]).map((m) => ({ value: m, label: MEASURES[m].label }))} />}>
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-1">
         <div>

@@ -7,6 +7,7 @@ import { useActivityTypes } from "../api/queries";
 import type { Activity, RoutePassage } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { ActivityContent, RemoveActivity, keyFigures, useActivityDetails } from "../components/ActivityDetail";
+import { ActivityGear } from "../components/ActivityGear";
 import { errorText } from "../components/ActivityLaps";
 import { RecordBadges, SameRoute, useActivityMarks } from "../components/SameRoute";
 import TrackCharts from "../components/TrackCharts";
@@ -103,6 +104,8 @@ export default function ActivityPage() {
           </dl>
         </Card>
       )}
+
+      {!cropping && <ActivityGear activityId={a.id} />}
 
       {track.isLoading && a.source === "garmin" && <Card><Spinner label="Récupération du parcours sur Garmin…" /></Card>}
       {track.error && (

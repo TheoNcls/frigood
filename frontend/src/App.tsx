@@ -17,6 +17,8 @@ const Catalog = lazy(() => import("./pages/Catalog"));
 const Habits = lazy(() => import("./pages/Habits"));
 const Activities = lazy(() => import("./pages/Activities"));
 const Records = lazy(() => import("./pages/Records"));
+const GearPage = lazy(() => import("./pages/GearPage"));
+const Wellness = lazy(() => import("./pages/Wellness"));
 const ActivityPage = lazy(() => import("./pages/ActivityPage"));
 const YearReview = lazy(() => import("./pages/YearReview"));
 const RecipeCreator = lazy(() => import("./pages/RecipeCreator"));
@@ -44,11 +46,13 @@ export default function App() {
         <Route path="sport" element={<Navigate to="/agenda" replace />} />
         <Route path="historique" element={<Suspense fallback={<Spinner />}><History /></Suspense>} />
         <Route path="annee" element={<Suspense fallback={<Spinner />}><YearReview /></Suspense>} />
+        <Route path="forme" element={<Suspense fallback={<Spinner />}><Wellness /></Suspense>} />
         <Route path="createur" element={user.nutrition_active && user.createur_recette_active
           ? <Suspense fallback={<Spinner />}><RecipeCreator /></Suspense> : <Navigate to="/" replace />} />
         <Route path="habitudes" element={user.habitudes_active ? <Suspense fallback={<Spinner />}><Habits /></Suspense> : <Navigate to="/" replace />} />
         <Route path="activites" element={user.activites_active ? <Suspense fallback={<Spinner />}><Activities /></Suspense> : <Navigate to="/" replace />} />
         <Route path="activites/records" element={user.activites_active ? <Suspense fallback={<Spinner />}><Records /></Suspense> : <Navigate to="/" replace />} />
+        <Route path="activites/materiel" element={user.activites_active ? <Suspense fallback={<Spinner />}><GearPage /></Suspense> : <Navigate to="/" replace />} />
         <Route path="activites/:id" element={user.activites_active ? <Suspense fallback={<Spinner />}><ActivityPage /></Suspense> : <Navigate to="/" replace />} />
         <Route path="profil" element={<Profile />} />
         <Route path="catalogue" element={user.nutrition_active ? <Suspense fallback={<Spinner />}><Catalog /></Suspense> : <Navigate to="/" replace />} />

@@ -1,7 +1,7 @@
 import json
 import os
 from datetime import datetime
-from sqlalchemy import false, true, Boolean, Column, Index, Integer, String, Float, ForeignKey, Date, DateTime, Text, UniqueConstraint, text
+from sqlalchemy import false, true, Boolean, Column, Index, Integer, String, Float, ForeignKey, Date, DateTime, Table, Text, UniqueConstraint, text
 from sqlalchemy.orm import deferred, relationship
 from app.database import Base
 
@@ -292,6 +292,42 @@ class Activity(Base):
     activity_type = relationship("ActivityType", back_populates="activities")
 
 
+gear_sports = Table(
+    "gear_sports", Base.metadata,
+    Column("gear_id", Integer, ForeignKey("gear.id", ondelete="CASCADE"), primary_key=True),
+    Column("activity_type_id", Integer, ForeignKey("activity_types.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Gear(Base):
+    """Matériel dont on suit l'usure : chaussures, vélo, pièce d'un vélo. Ses kilomètres ne sont pas gardés : ils se calculent
+    d'après les activités (voir gear)."""
+    __tablename__ = "gear"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    nom = Column(String(80), nullable=False)
+    genre = Column(String(12), nullable=False)      # chaussures, velo, piece, autre
+    parent_id = Column(Integer, ForeignKey("gear.id", ondelete="CASCADE"), nullable=True)   # pièce : le vélo où elle est montée
+    debut = Column(Date, nullable=False)            # premier jour d'utilisation
+    fin = Column(Date, nullable=True)               # rangé : dernier jour d'utilisation
+    km_depart = Column(Float, nullable=False, default=0, server_default="0")   # déjà faits avant d'être suivi ici
+    limite_km = Column(Float, nullable=True)        # à changer vers ce kilométrage ; vide : pas d'alerte
+    alerte_le = Column(Date, nullable=True)         # notification déjà envoyée pour cette limite
+
+    sports = relationship("ActivityType", secondary=gear_sports)
+
+
+class ActivityGear(Base):
+    """Correction faite sur une activité : ce matériel y a servi, ou non, contrairement à la règle automatique."""
+    __tablename__ = "activity_gear"
+
+    activity_id = Column(Integer, ForeignKey("activities.id", ondelete="CASCADE"), primary_key=True)
+    gear_id = Column(Integer, ForeignKey("gear.id", ondelete="CASCADE"), primary_key=True)
+    utilise = Column(Boolean, nullable=False)
+
+
 class ActivityTrack(Base):
     """Tracé GPS et courbes d'une activité (voir garmin_track) : à part, car volumineux."""
     __tablename__ = "activity_tracks"
@@ -490,7 +526,7 @@ class PriceHistory(Base):
 
 
 class Receipt(Base):
-    """Ticket déjà ajouté au frigo, avec ses articles pour le relire (ni son texte, ni la carte de fidélité)."""
+    """Ticket déjà ajouté, avec ses articles pour le relire (ni son texte, ni la carte de fidélité)."""
     __tablename__ = "receipts"
     __table_args__ = (UniqueConstraint("user_id", "empreinte", name="uq_receipt_empreinte"),)
 
@@ -501,12 +537,14 @@ class Receipt(Base):
     enseigne = Column(String(60), nullable=True)
     date = Column(Date, nullable=True)
     total = Column(Float, nullable=True)
+    # Ancien ticket : compté dans les dépenses et les prix, rien n'est allé au frigo
+    budget_seul = Column(Boolean, nullable=False, default=False, server_default=false())
 
     articles = relationship("ReceiptItem", cascade="all, delete-orphan", order_by="ReceiptItem.position")
 
 
 class ReceiptItem(Base):
-    """Article d'un ticket ajouté au frigo, tel qu'il a été lu, et ce qui en a été fait."""
+    """Article d'un ticket ajouté, tel qu'il a été lu, et ce qui en a été fait."""
     __tablename__ = "receipt_items"
 
     id = Column(Integer, primary_key=True)
@@ -521,7 +559,7 @@ class ReceiptItem(Base):
     total = Column(Float, nullable=True)
     action = Column(String(10), nullable=False)      # ajouter, ignorer, passer
     ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True)
-    quantite = Column(Float, nullable=True)          # mise au frigo (g / ml)
+    quantite = Column(Float, nullable=True)          # g / ml : mise au frigo, ou seulement achetée (ticket « budget_seul », si on la connaît)
 
 
 class ReceiptDraft(Base):
@@ -538,6 +576,7 @@ class ReceiptDraft(Base):
     enseigne = Column(String(60), nullable=False, default="", server_default="")
     date = Column(Date, nullable=False)
     contenu = Column(Text, nullable=False)   # articles lus (JSON), sans le texte du ticket ni la carte de fidélité
+    budget_seul = Column(Boolean, nullable=True)   # seulement pour les dépenses, rien au frigo ; vide : d'après la date du ticket
 
     lignes = relationship("ReceiptDraftLine", cascade="all, delete-orphan", order_by="ReceiptDraftLine.position")
 

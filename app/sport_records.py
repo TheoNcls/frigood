@@ -75,10 +75,11 @@ def read(activity: Activity) -> dict:
             "fc": number(raw.get("averageHR")), "raw": raw}
 
 
-def load(db: Session, user_id: int) -> list[dict]:
-    rows = (db.query(Activity).options(undefer(Activity.raw_data), joinedload(Activity.activity_type))
-            .filter(Activity.user_id == user_id).order_by(Activity.date, Activity.garmin_activity_id, Activity.id).all())
-    return [r for r in map(read, rows) if r["sport"]]
+def load(db: Session, user_id: int, sport: str | None = None) -> list[dict]:
+    query = db.query(Activity).options(undefer(Activity.raw_data), joinedload(Activity.activity_type)).filter(Activity.user_id == user_id)
+    if sport:   # les autres ne sont pas lues : leur détail est volumineux
+        query = query.filter(Activity.activity_type_id.in_([t.id for t in db.query(ActivityType) if sport_of(t.garmin_type_key) == sport]))
+    return [r for r in map(read, query.order_by(Activity.date, Activity.garmin_activity_id, Activity.id)) if r["sport"]]
 
 
 def suspicious(r: dict) -> bool:

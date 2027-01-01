@@ -355,6 +355,7 @@ export interface PriceChange {
 }
 
 export interface BudgetData {
+  /** Depuis le premier ticket, 12 mois au moins ; le dernier est celui en cours */
   mois: BudgetMonth[];
   /** Mois terminés avec au moins un ticket */
   moyenne: number | null;
@@ -586,6 +587,8 @@ export interface ReceiptAnalysis {
   non_lus: string[];
   empreinte: string;
   deja_ajoute_le: string | null;
+  /** Déjà ajouté, mais seulement dans le budget */
+  deja_budget: boolean;
   articles: ReceiptLine[];
 }
 
@@ -606,17 +609,20 @@ export interface ReceiptDraft {
   created_at: string;
   enseigne: string;
   date: string;
+  /** Ancien ticket : dépenses et prix seulement, rien au frigo (d'office s'il est vieux) */
+  budget_seul: boolean;
   analyse: ReceiptAnalysis;
   lignes: ReceiptDraftLine[];
 }
 
-/** Ticket déjà ajouté au frigo. */
+/** Ticket déjà ajouté. */
 export interface ReceiptSummary {
   id: number;
   created_at: string | null;
   enseigne: string | null;
   date: string | null;
   total: number | null;
+  budget_seul: boolean;
 }
 
 export interface ReceiptItem {
@@ -629,7 +635,7 @@ export interface ReceiptItem {
   total: number | null;
   action: "ajouter" | "ignorer" | "passer";
   ingredient_id: number | null;
-  /** Mise au frigo (g / ml) */
+  /** Mise au frigo, ou seulement achetée (g / ml) */
   quantite: number | null;
 }
 

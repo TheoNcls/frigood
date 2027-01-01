@@ -1,4 +1,4 @@
-"""Notifications push (Web Push / VAPID), rappels des tâches importantes et des habitudes."""
+"""Notifications push (Web Push / VAPID), rappels des tâches importantes et des habitudes, matériel à changer."""
 import json
 import logging
 import os
@@ -268,12 +268,13 @@ def start_scheduler():
         log.info("Rappels désactivés (clés VAPID absentes ou REMINDERS=off)")
         return
     from app.database import SessionLocal
+    from app.gear import run_gear_alerts
 
     def loop():
         while True:
             try:
                 with SessionLocal() as db:
-                    n = run_reminders(db) + run_habit_reminders(db) + run_routine_reminders(db)
+                    n = run_reminders(db) + run_habit_reminders(db) + run_routine_reminders(db) + run_gear_alerts(db)
                     if n:
                         log.info("%d rappel(s) envoyé(s)", n)
             except Exception:

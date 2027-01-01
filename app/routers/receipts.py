@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -25,9 +25,9 @@ def _check(db: Session, user_id: int, principal: Principal):
         raise HTTPException(status_code=404, detail="Utilisateur introuvable")
 
 
-def _already_added(db: Session, user_id: int, empreinte: str):
+def _already_added(db: Session, user_id: int, empreinte: str) -> dict:
     done = db.query(Receipt).filter_by(user_id=user_id, empreinte=empreinte).first()
-    return done.created_at if done else None
+    return {"deja_ajoute_le": done.created_at if done else None, "deja_budget": bool(done and done.budget_seul)}
 
 
 def _read(data: ReceiptText) -> dict:
@@ -38,33 +38,47 @@ def _read(data: ReceiptText) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _match(db: Session, user_id: int, principal: Principal, result: dict) -> dict:
-    """Rapproche les articles lus des aliments déjà associés, ou propose les plus ressemblants."""
-    catalog = {i.id: i for i in visible(db.query(Ingredient), Ingredient, principal)}
-    known = db.query(ReceiptProduct).filter(ReceiptProduct.user_id == user_id).order_by(ReceiptProduct.updated_at).all()
-    # Même nom dans une autre enseigne : accepté à défaut ; celui de cette enseigne l'emporte
-    by_label = {p.libelle: p for p in known if p.ignore or p.ingredient_id in catalog}
-    by_label |= {p.libelle: p for p in known if p.enseigne == (result["enseigne"] or "") and p.libelle in by_label
-                 and (p.ignore or p.ingredient_id in catalog)}
-    by_reference = {p.reference: p for p in known if p.reference and p.enseigne == (result["enseigne"] or "")
-                    and (p.ignore or p.ingredient_id in catalog)}
-    matcher = None
-    for a in result["articles"]:
-        # La référence d'abord (sûre), puis le même nom
-        p = by_reference.get(a["reference"]) or by_label.get(a["libelle"])
-        a.update(statut="inconnu", ingredient_id=None, quantite_apprise=None, suggestions=[])
-        if p:
+class _Known:
+    """Ce que la personne a déjà associé ou ignoré, pour rapprocher les articles de ses tickets."""
+
+    def __init__(self, db: Session, user_id: int, principal: Principal):
+        self.catalog = {i.id: i for i in visible(db.query(Ingredient), Ingredient, principal)}
+        products = db.query(ReceiptProduct).filter(ReceiptProduct.user_id == user_id).order_by(ReceiptProduct.updated_at)
+        self.products = [p for p in products if p.ignore or p.ingredient_id in self.catalog]
+        self.matcher = None
+
+    def fill(self, articles: list[dict], enseigne: str | None, day: date | None):
+        """Complète chaque article : l'aliment associé, ou les plus ressemblants. `day` : date du ticket."""
+        here = [p for p in self.products if p.enseigne == (enseigne or "")]
+        # Même nom dans une autre enseigne : accepté à défaut ; celui de cette enseigne l'emporte
+        by_label = {p.libelle: p for p in self.products} | {p.libelle: p for p in here}
+        by_reference = {p.reference: p for p in here if p.reference}
+        for a in articles:
+            # La référence d'abord (sûre), puis le même nom
+            p = by_reference.get(a["reference"]) or by_label.get(a["libelle"])
+            a.update(statut="inconnu", ingredient_id=None, quantite_apprise=None, suggestions=[])
+            if not p:
+                a["suggestions"] = self._suggest(a["libelle"])
+                continue
             a.update(statut="ignore" if p.ignore else "associe", ingredient_id=None if p.ignore else p.ingredient_id)
             # Même nom mais autre référence : le même aliment, peut-être dans un autre format (poids et prix à part)
             if not (a["reference"] and p.reference and a["reference"] != p.reference):
-                a.update(quantite_apprise=p.quantite, prix_precedent=p.prix if p.prix_unite == a["prix_unite"] else None)
-            continue
-        if matcher is None:
+                # Vieux ticket : un prix payé après lui n'est pas le prix « d'avant »
+                earlier = not (day and p.prix_date) or p.prix_date <= day
+                a.update(quantite_apprise=p.quantite, prix_precedent=p.prix if earlier and p.prix_unite == a["prix_unite"] else None)
+
+    def _suggest(self, label: str) -> list[int]:
+        if self.matcher is None:
             # Les anciens noms de ticket aident à reconnaître un libellé qui a changé
-            matcher = rc.Matcher([(i.id, i.nom) for i in catalog.values()]
-                                 + [(p.ingredient_id, p.libelle) for p in known if p.ingredient_id in catalog])
-        a["suggestions"] = matcher.suggest(a["libelle"])
-    return {**result, "deja_ajoute_le": _already_added(db, user_id, result["empreinte"])}
+            self.matcher = rc.Matcher([(i.id, i.nom) for i in self.catalog.values()]
+                                      + [(p.ingredient_id, p.libelle) for p in self.products if not p.ignore])
+        return self.matcher.suggest(label)
+
+
+def _match(db: Session, user_id: int, principal: Principal, result: dict) -> dict:
+    """Rapproche les articles lus des aliments déjà associés, ou propose les plus ressemblants."""
+    _Known(db, user_id, principal).fill(result["articles"], result["enseigne"], result["date"])
+    return {**result, **_already_added(db, user_id, result["empreinte"])}
 
 
 @router.post("/users/{user_id}/receipts/analyse", response_model=ReceiptAnalysis)
@@ -77,13 +91,32 @@ def analyse(user_id: int, data: ReceiptText, principal: Principal = Depends(get_
 # --- Tickets en cours ---
 
 MAX_DRAFTS = 20
+OLD = timedelta(days=14)   # plus vieux : ce qui a été acheté n'est sans doute plus au frigo
+ACTIONS = {"associe": "ajouter", "ignore": "ignorer", "inconnu": "associer"}
 
 
 def _draft_read(db: Session, draft: ReceiptDraft) -> dict:
-    analysis = json.loads(draft.contenu)
-    analysis["deja_ajoute_le"] = _already_added(db, draft.user_id, draft.empreinte)
+    analysis = json.loads(draft.contenu) | _already_added(db, draft.user_id, draft.empreinte)
+    old = draft.date < now_local().date() - OLD
     return {"id": draft.id, "created_at": draft.created_at, "enseigne": draft.enseigne, "date": draft.date,
-            "analyse": analysis, "lignes": draft.lignes}
+            "budget_seul": old if draft.budget_seul is None else draft.budget_seul, "analyse": analysis, "lignes": draft.lignes}
+
+
+def _relearn(db: Session, user_id: int, principal: Principal):
+    """Un ticket vient d'être ajouté : ce qu'il a appris sert tout de suite aux autres tickets en cours."""
+    db.flush()
+    known = None
+    for draft in db.query(ReceiptDraft).options(selectinload(ReceiptDraft.lignes)).filter(ReceiptDraft.user_id == user_id):
+        waiting = [l for l in draft.lignes if l.action == "associer" and not l.ingredient_id]
+        if not waiting:
+            continue
+        known = known or _Known(db, user_id, principal)
+        analysis = json.loads(draft.contenu)
+        articles = [analysis["articles"][l.position] for l in waiting]
+        known.fill(articles, draft.enseigne, draft.date)
+        for line, a in zip(waiting, articles):
+            line.action, line.ingredient_id = ACTIONS[a["statut"]], a["ingredient_id"]
+        draft.contenu = json.dumps(analysis, ensure_ascii=False)
 
 
 def _own_draft(db: Session, id: int, principal: Principal) -> ReceiptDraft:
@@ -114,11 +147,10 @@ def start_draft(user_id: int, data: ReceiptText, principal: Principal = Depends(
     if db.query(ReceiptDraft).filter_by(user_id=user_id).count() >= MAX_DRAFTS:
         raise HTTPException(status_code=400, detail="Trop de tickets en cours : termine ou abandonne les anciens")
     analysis = ReceiptAnalysis.model_validate(_match(db, user_id, principal, result))
-    actions = {"associe": "ajouter", "ignore": "ignorer", "inconnu": "associer"}
     draft = ReceiptDraft(
         user_id=user_id, empreinte=analysis.empreinte, enseigne=analysis.enseigne or "",
-        date=analysis.date or now_local().date(), contenu=analysis.model_dump_json(exclude={"deja_ajoute_le"}),
-        lignes=[ReceiptDraftLine(position=i, action=actions[a.statut], ingredient_id=a.ingredient_id, nombre=a.nombre)
+        date=analysis.date or now_local().date(), contenu=analysis.model_dump_json(exclude={"deja_ajoute_le", "deja_budget"}),
+        lignes=[ReceiptDraftLine(position=i, action=ACTIONS[a.statut], ingredient_id=a.ingredient_id, nombre=a.nombre)
                 for i, a in enumerate(analysis.articles)],
     )
     db.add(draft)
@@ -138,6 +170,8 @@ def update_draft(id: int, data: ReceiptDraftUpdate, principal: Principal = Depen
         draft.enseigne = data.enseigne.strip()
     if data.date is not None:
         draft.date = data.date
+    if data.budget_seul is not None:
+        draft.budget_seul = data.budget_seul
     lines = {l.position: l for l in draft.lignes}
     for change in data.lignes:
         line = lines.get(change.position)
@@ -163,12 +197,23 @@ def abandon_draft(id: int, principal: Principal = Depends(get_principal), db: Se
 
 def _save_price(db: Session, product: ReceiptProduct, prix: float, unite: str, when):
     """Dernier prix de l'association, et une ligne d'historique seulement si le prix a changé à cette date."""
-    before = (db.query(PriceHistory)
-              .filter(PriceHistory.receipt_product_id == product.id, PriceHistory.date <= when)
-              .order_by(PriceHistory.date.desc(), PriceHistory.id.desc()).first())
-    if not before or abs(before.prix - prix) > 0.004 or before.prix_unite != unite:
+    lines = db.query(PriceHistory).filter(PriceHistory.receipt_product_id == product.id)
+    before = lines.filter(PriceHistory.date <= when).order_by(PriceHistory.date.desc(), PriceHistory.id.desc()).first()
+    after = lines.filter(PriceHistory.date > when).order_by(PriceHistory.date, PriceHistory.id).first()
+    same = lambda h: h and abs(h.prix - prix) <= 0.004 and h.prix_unite == unite
+
+    def note(value: float, per: str, day):
         db.add(PriceHistory(user_id=product.user_id, receipt_product_id=product.id, ingredient_id=product.ingredient_id,
-                            enseigne=product.enseigne, libelle=product.libelle, prix=prix, prix_unite=unite, date=when))
+                            enseigne=product.enseigne, libelle=product.libelle, prix=value, prix_unite=per, date=day))
+
+    if not same(before):
+        if same(after):
+            after.date = when   # vieux ticket : ce prix existait déjà à cette date
+        else:
+            note(prix, unite, when)
+            # Vieux ticket à un autre prix : celui d'aujourd'hui, resté le même jusque-là, redevient un changement
+            if before and not after and product.prix and product.prix_date and product.prix_date > when:
+                note(product.prix, product.prix_unite, product.prix_date)
     # Un vieux ticket ajouté après coup ne remplace pas un prix plus récent
     if product.prix_date is None or when >= product.prix_date:
         product.prix, product.prix_unite, product.prix_date = prix, unite, when
@@ -176,15 +221,16 @@ def _save_price(db: Session, product: ReceiptProduct, prix: float, unite: str, w
 
 @router.post("/users/{user_id}/receipts/import")
 def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """Met les aliments au frigo, retient les associations, les produits ignorés et les prix. Tout ou rien."""
+    """Met les aliments au frigo, retient les associations, les produits ignorés et les prix. Tout ou rien.
+    Sans `frigo` (ancien ticket) : dépenses, associations et prix seulement ; ni le frigo ni la liste de courses ne changent."""
     _check(db, user_id, principal)
     if not data.articles:
         raise HTTPException(status_code=400, detail="Aucun article à enregistrer")
     if data.date > now_local().date():
         raise HTTPException(status_code=400, detail="La date du ticket est dans le futur")
     done = db.query(Receipt).filter_by(user_id=user_id, empreinte=data.empreinte).first()
-    if done and not data.forcer:
-        raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté au frigo")
+    if done and (not data.forcer or not data.frigo):
+        raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté")
     enseigne = data.enseigne.strip()
     products = db.query(ReceiptProduct).filter_by(user_id=user_id, enseigne=enseigne).all()
     by_label = {p.libelle: p for p in products if not p.reference}
@@ -209,7 +255,7 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
             ing = db.get(Ingredient, a.ingredient_id) if a.ingredient_id else None
             if not ing or not is_visible(ing, principal):
                 raise HTTPException(status_code=404, detail=f"« {label} » : aliment introuvable")
-            if not a.quantite:
+            if not a.quantite and data.frigo:
                 raise HTTPException(status_code=400, detail=f"« {label} » : indique une quantité")
         product = by_reference.get(reference) if reference else by_label.get(label)
         if not product and reference and (product := by_label.pop(label, None)):
@@ -234,26 +280,29 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
         if a.prix:
             _save_price(db, product, a.prix, a.prix_unite, data.date)
             db.flush()
+        added += 1
+        if not data.frigo:
+            continue
         item = FridgeItem(user_id=user_id, ingredient_id=ing.id, quantite=a.quantite, date_achat=data.date,
                           date_peremption=a.date_peremption or data.date + timedelta(days=ing.duree_conservation or 7))
         db.add(item)
         db.flush()
         log_history(db, user_id, item, a.quantite, "ajout", notes=f"Ticket {enseigne}".strip())
         bought[ing.id] = bought.get(ing.id, 0) + a.quantite
-        added += 1
     crossed = shopping.bought(db, user_id, bought, data.date, receipt=True)
     # Ajouté : il n'est plus en cours (ses lignes suivent en cascade)
     db.query(ReceiptDraft).filter_by(user_id=user_id, empreinte=data.empreinte).delete(synchronize_session=False)
     if done:
-        done.enseigne, done.date, done.total = enseigne or None, data.date, data.total
+        done.enseigne, done.date, done.total, done.budget_seul = enseigne or None, data.date, data.total, False
         done.articles = items
     else:
-        db.add(Receipt(user_id=user_id, empreinte=data.empreinte, enseigne=enseigne or None, date=data.date, total=data.total, articles=items))
+        db.add(Receipt(user_id=user_id, empreinte=data.empreinte, enseigne=enseigne or None, date=data.date, total=data.total, budget_seul=not data.frigo, articles=items))
     try:
+        _relearn(db, user_id, principal)
         db.commit()
     except IntegrityError:   # même ticket envoyé deux fois en même temps
         db.rollback()
-        raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté au frigo")
+        raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté")
     return {"ajoutes": added, "ignores": ignored, "courses": crossed}
 
 
@@ -269,7 +318,7 @@ def _own_receipt(db: Session, id: int, principal: Principal) -> Receipt:
 
 @router.get("/users/{user_id}/receipts", response_model=list[ReceiptSummary])
 def list_receipts(user_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
-    """Tickets déjà ajoutés au frigo, du plus récent au plus ancien."""
+    """Tickets déjà ajoutés, du plus récent au plus ancien."""
     _check(db, user_id, principal)
     return (db.query(Receipt).filter(Receipt.user_id == user_id)
             .order_by(Receipt.date.desc().nulls_last(), Receipt.id.desc()).all())

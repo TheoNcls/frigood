@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { BodyTrendCard, FitnessTodayCard, FitnessTrendCard } from "../components/Body";
 import { Link, useSearchParams } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Flame, Moon, PartyPopper } from "lucide-react";
+import { ChevronLeft, ChevronRight, Flame, HeartPulse, Moon, PartyPopper } from "lucide-react";
 import {
   Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
@@ -28,7 +28,12 @@ export default function History() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Historique" action={<Link to="/annee" className="btn-secondary px-3 py-1.5"><PartyPopper className="h-4 w-4 text-brand-600" /> Ton année</Link>} />
+      <PageHeader title="Historique" action={
+        <div className="flex flex-wrap gap-2">
+          <Link to="/forme" className="btn-secondary px-3 py-1.5"><HeartPulse className="h-4 w-4 text-rose-500" /> Forme et santé</Link>
+          <Link to="/annee" className="btn-secondary px-3 py-1.5"><PartyPopper className="h-4 w-4 text-brand-600" /> Ton année</Link>
+        </div>
+      } />
 
       <div className="flex items-center gap-2">
         <button className="btn-secondary px-3" aria-label="Jour précédent" onClick={() => setDate(addDays(date, -1))}>

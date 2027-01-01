@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.auth import Principal
 from app.catalog_access import is_visible
 from app.kitchen import ENOUGH, Needs, plain, usable_stock
-from app.models import FridgeHistory, FridgeItem, Ingredient, Recipe, ShoppingItem, ShoppingPlan
+from app.models import FridgeHistory, FridgeItem, Ingredient, Receipt, ReceiptItem, Recipe, ShoppingItem, ShoppingPlan
 from app.fridge_service import log_history
 from app.prices import Price, latest_prices, purchase
 from app.push_service import local_date
@@ -18,6 +18,7 @@ HISTORY_DAYS = 240        # achats regardés pour connaître les habitudes
 MAX_SUGGESTIONS = 12
 LOW_STOCK = 0.2           # il en reste moins d'un cinquième de ce qu'on achète d'habitude
 SEP = " · "
+SAME_SHOP_DAYS = 3        # rangé au frigo ce nombre de jours autour d'un ticket : le même achat
 
 
 class ListFull(Exception):
@@ -25,7 +26,8 @@ class ListFull(Exception):
 
 
 def _purchases(db: Session, user_id: int, today: date) -> dict[int, dict[date, float]]:
-    """Aliments mis au frigo (ticket, scan ou à la main) : quantité par jour d'achat."""
+    """Aliments achetés : mis au frigo (ticket, scan ou à la main), ou sur un ancien ticket compté seulement dans le budget.
+    Quantité par jour d'achat."""
     out: dict[int, dict[date, float]] = defaultdict(lambda: defaultdict(float))
     rows = (db.query(FridgeHistory.ingredient_id, FridgeHistory.date_achat, FridgeHistory.created_at, FridgeHistory.quantite)
             .filter(FridgeHistory.user_id == user_id, FridgeHistory.action == "ajout", FridgeHistory.ingredient_id.isnot(None),
@@ -33,6 +35,13 @@ def _purchases(db: Session, user_id: int, today: date) -> dict[int, dict[date, f
     for ing_id, bought, created, qty in rows:
         day = bought or (local_date(created) if created else None)
         if day and today - timedelta(days=HISTORY_DAYS) <= day <= today:
+            out[ing_id][day] += qty
+    stored = {i: set(days) for i, days in out.items()}
+    for ing_id, day, qty in (db.query(ReceiptItem.ingredient_id, Receipt.date, ReceiptItem.quantite).join(Receipt, Receipt.id == ReceiptItem.receipt_id)
+                             .filter(Receipt.user_id == user_id, Receipt.budget_seul.is_(True), ReceiptItem.ingredient_id.isnot(None), ReceiptItem.quantite > 0,
+                                     Receipt.date >= today - timedelta(days=HISTORY_DAYS), Receipt.date <= today)):
+        # Déjà rangé au frigo à ce moment-là, à la main ou avec le scan : ne compte qu'une fois
+        if not any(abs((day - d).days) <= SAME_SHOP_DAYS for d in stored.get(ing_id, ())):
             out[ing_id][day] += qty
     return out
 

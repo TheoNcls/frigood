@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, TrendingDown, TrendingUp } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "lucide-react";
 import { useBudget } from "../api/queries";
 import type { BudgetData, BudgetMonth, PriceChange } from "../api/types";
 import { formatFull } from "../lib/dates";
@@ -8,6 +8,7 @@ import { fmt } from "../lib/nutrition";
 import { Card, Empty, ErrorMessage, Spinner, Stat } from "./ui";
 
 const PRICES_SHOWN = 8;
+const WINDOW = 12;   // mois affichés à la fois
 const s = (n: number) => (n > 1 ? "s" : "");
 function monthName(key: string, style: "long" | "narrow" = "long", year = true): string {
   const [y, m] = key.split("-").map(Number);
@@ -25,14 +26,14 @@ export default function Budget({ onReceipt }: { onReceipt: () => void }) {
   if (!data.mois.some((m) => m.tickets)) {
     return (
       <Card>
-        <Empty>Aucun ticket ces 12 derniers mois. Ajoute tes tickets de caisse : tu verras ici ce que tu dépenses et les prix qui changent.</Empty>
+        <Empty>Aucun ticket pour l'instant. Ajoute tes tickets de caisse, même anciens : tu verras ici ce que tu dépenses et les prix qui changent.</Empty>
         <button type="button" className="btn-primary" onClick={onReceipt}>🧾 Ajouter un ticket</button>
       </Card>
     );
   }
   return (
     <div className="grid items-start gap-4 lg:grid-cols-2">
-      <Spending data={data} />
+      <Spending data={data} onReceipt={onReceipt} />
       <div className="space-y-4">
         <Prices data={data} />
         {data.perdu && (
@@ -49,12 +50,16 @@ export default function Budget({ onReceipt }: { onReceipt: () => void }) {
   );
 }
 
-function Spending({ data }: { data: BudgetData }) {
+function Spending({ data, onReceipt }: { data: BudgetData; onReceipt: () => void }) {
   const current = data.mois[data.mois.length - 1];
   const previous = data.mois[data.mois.length - 2];
   // Ouvre sur le dernier mois qui a un ticket
   const [chosen, setChosen] = useState(() => [...data.mois].reverse().find((m) => m.tickets)!.mois);
   const month = data.mois.find((m) => m.mois === chosen) ?? current;
+  // 12 mois à la fois, en partant de la fin
+  const [page, setPage] = useState(() => Math.floor((data.mois.length - 1 - data.mois.indexOf(month)) / WINDOW));
+  const end = data.mois.length - page * WINDOW;
+  const shown = data.mois.slice(Math.max(0, end - WINDOW), end);
   const top = Math.max(...data.mois.map((m) => m.total), 1);
 
   return (
@@ -64,9 +69,16 @@ function Spending({ data }: { data: BudgetData }) {
           hint={previous.tickets > 0 && data.precedent_meme_jour > 0 && `${euros(data.precedent_meme_jour)} à la même date le mois d'avant`} />
         {data.moyenne !== null && <Stat label="En moyenne par mois" value={euros(data.moyenne)} hint={`sur ${data.mois_complets} mois terminé${s(data.mois_complets)}`} />}
       </div>
+      {data.mois.length > WINDOW && (
+        <div className="mb-1 flex items-center justify-between text-sm text-slate-600">
+          <button type="button" className="btn-ghost" aria-label="12 mois d'avant" disabled={end <= WINDOW} onClick={() => setPage(page + 1)}><ChevronLeft className="h-4 w-4" /></button>
+          <span>{capital(monthName(shown[0].mois))} – {monthName(shown[shown.length - 1].mois)}</span>
+          <button type="button" className="btn-ghost" aria-label="12 mois d'après" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronRight className="h-4 w-4" /></button>
+        </div>
+      )}
       {/* Un mois = un bouton : son détail s'affiche dessous */}
       <div className="flex h-36 items-stretch gap-1" role="group" aria-label="Dépenses par mois">
-        {data.mois.map((m) => {
+        {shown.map((m) => {
           const on = m.mois === month.mois;
           return (
             <button key={m.mois} type="button" aria-pressed={on} aria-label={`${capital(monthName(m.mois))} : ${euros(m.total)}`} title={`${capital(monthName(m.mois))} : ${euros(m.total)}`}
@@ -80,8 +92,35 @@ function Spending({ data }: { data: BudgetData }) {
         })}
       </div>
       <MonthDetail month={month} />
-      <p className="mt-3 text-xs text-slate-500">Seuls les tickets ajoutés dans l'appli comptent.</p>
+      <Years months={data.mois} />
+      <p className="mt-3 text-xs text-slate-500">
+        Seuls les tickets ajoutés dans l'appli comptent.{" "}
+        <button type="button" className="font-medium text-brand-700 underline" onClick={onReceipt}>Ajouter d'anciens tickets</button>
+      </p>
     </Card>
+  );
+}
+
+/** Total de chaque année, s'il y en a plusieurs. Par mois noté : une année à moitié remplie se compare quand même. */
+function Years({ months }: { months: BudgetMonth[] }) {
+  const by = new Map<string, BudgetMonth[]>();
+  months.filter((m) => m.tickets).forEach((m) => by.set(m.mois.slice(0, 4), [...(by.get(m.mois.slice(0, 4)) ?? []), m]));
+  if (by.size < 2) return null;
+  return (
+    <div className="mt-4">
+      <h4 className="text-sm font-medium text-slate-600">Par année</h4>
+      <ul className="divide-y divide-slate-100">
+        {[...by].reverse().map(([year, l]) => {
+          const total = l.reduce((t, m) => t + m.total, 0);
+          return (
+            <li key={year} className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
+              <span className="text-slate-700">{year}<span className="text-slate-500"> · {l.length} mois noté{s(l.length)}, {eurosRound(total / l.length)} par mois</span></span>
+              <span className="shrink-0 tabular-nums text-slate-900">{euros(total)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

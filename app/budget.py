@@ -8,7 +8,8 @@ from app.models import FridgeHistory, Ingredient, Receipt, ReceiptItem, ReceiptP
 from app.prices import latest_prices
 from app.push_service import local_date
 
-MONTHS = 12
+MONTHS = 12            # mois regardés pour la moyenne et les prix
+MAX_MONTHS = 120       # tous les mois depuis le premier ticket, dans cette limite
 TOP = 6
 MIN_CHANGE = 0.01
 BASKET_DAYS, BASKET_MIN = 30, 5    # pour dire que « le panier » a changé : assez de produits, suivis assez longtemps
@@ -18,10 +19,10 @@ def _month(d: date) -> str:
     return f"{d:%Y-%m}"
 
 
-def _months(today: date) -> list[str]:
+def _months(today: date, count: int) -> list[str]:
     y, m = today.year, today.month
     out = []
-    for _ in range(MONTHS):
+    for _ in range(count):
         out.append(f"{y:04d}-{m:02d}")
         y, m = (y - 1, 12) if m == 1 else (y, m - 1)
     return out[::-1]
@@ -32,13 +33,14 @@ def _paid(r: Receipt) -> float:
 
 
 def overview(db: Session, user_id: int, today: date) -> dict:
-    months = _months(today)
-    start = date.fromisoformat(months[0] + "-01")
     receipts = []
     for r in db.query(Receipt).options(selectinload(Receipt.articles)).filter(Receipt.user_id == user_id):
         day = r.date or (local_date(r.created_at) if r.created_at else None)
-        if day and start <= day <= today:
+        if day and day <= today:
             receipts.append((day, r))
+    first = min((day for day, _ in receipts), default=today)
+    months = _months(today, min(MAX_MONTHS, max(MONTHS, (today.year - first.year) * 12 + today.month - first.month + 1)))
+    start = date.fromisoformat(months[-MONTHS] + "-01")
     names = dict(db.query(Ingredient.id, Ingredient.nom).join(ReceiptItem, ReceiptItem.ingredient_id == Ingredient.id)
                  .join(Receipt, Receipt.id == ReceiptItem.receipt_id).filter(Receipt.user_id == user_id).distinct())
 
@@ -47,7 +49,7 @@ def overview(db: Session, user_id: int, today: date) -> dict:
         by_month[_month(day)].append(r)
     rows = [{"mois": m, **_summary(by_month[m], names)} for m in months]
 
-    finished = [r["total"] for r in rows[:-1] if r["tickets"]]
+    finished = [r["total"] for r in rows[-MONTHS:-1] if r["tickets"]]
     previous = months[-2]
     return {
         "mois": rows,
@@ -55,7 +57,7 @@ def overview(db: Session, user_id: int, today: date) -> dict:
         "mois_complets": len(finished),
         # Le mois en cours n'est pas fini : on le compare au même jour du mois d'avant
         "precedent_meme_jour": round(sum(_paid(r) for d, r in receipts if _month(d) == previous and d.day <= today.day), 2),
-        **_changes(db, user_id, [r for _, r in receipts], today),
+        **_changes(db, user_id, [r for d, r in receipts if d >= start], today),
         "perdu": _wasted(db, user_id, start, today),
     }
 

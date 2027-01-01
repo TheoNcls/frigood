@@ -613,6 +613,7 @@ class ReceiptAnalysis(BaseModel):
     non_lus: list[str] = []               # références vues sur la facture, mais dont la ligne n'a pas pu être lue
     empreinte: str
     deja_ajoute_le: datetime_type | None = None
+    deja_budget: bool = False             # déjà ajouté, mais seulement dans le budget
     articles: list[ReceiptLine]
 
 class ReceiptImportLine(BaseModel):
@@ -635,6 +636,7 @@ class ReceiptImport(BaseModel):
     date: date_type
     total: float | None = None
     empreinte: str = Field(min_length=64, max_length=64)
+    frigo: bool = True                    # sinon : ancien ticket, seulement pour les dépenses et les prix
     forcer: bool = False                  # ticket déjà ajouté : l'ajouter quand même
     articles: list[ReceiptImportLine] = Field(max_length=200)
 
@@ -645,6 +647,7 @@ class ReceiptSummary(BaseModel):
     enseigne: str | None = None
     date: date_type | None = None
     total: float | None = None
+    budget_seul: bool = False             # rien n'est allé au frigo
 
     model_config = {"from_attributes": True}
 
@@ -658,7 +661,7 @@ class ReceiptItemRead(BaseModel):
     total: float | None = None
     action: str                           # ajouter, ignorer, passer
     ingredient_id: int | None = None
-    quantite: float | None = None         # mise au frigo (g / ml)
+    quantite: float | None = None         # mise au frigo, ou seulement achetée (g / ml)
 
     model_config = {"from_attributes": True}
 
@@ -679,6 +682,7 @@ class ReceiptDraftLineIn(BaseModel):
 class ReceiptDraftUpdate(BaseModel):
     enseigne: str | None = Field(default=None, max_length=60)
     date: date_type | None = None
+    budget_seul: bool | None = None
     lignes: list[ReceiptDraftLineIn] = Field(default=[], max_length=200)   # seulement celles qui changent
 
 class ReceiptDraftRead(BaseModel):
@@ -686,6 +690,7 @@ class ReceiptDraftRead(BaseModel):
     created_at: datetime_type
     enseigne: str
     date: date_type
+    budget_seul: bool                     # choisi, sinon d'après la date du ticket
     analyse: ReceiptAnalysis
     lignes: list[ReceiptDraftLineIn]
 
@@ -733,6 +738,30 @@ class ShoppingUpdate(BaseModel):
 
 class ShoppingDone(BaseModel):
     au_frigo: bool = True                 # sinon : seulement vider ce qui est coché
+
+
+# --- Matériel ---
+
+class GearIn(BaseModel):
+    nom: str = Field(min_length=1, max_length=80)
+    genre: Literal["chaussures", "velo", "piece", "autre"]
+    parent_id: int | None = None                                   # pièce : son vélo
+    sports: list[int] = Field(default=[], max_length=60)           # types d'activité où il sert d'office
+    debut: date_type
+    fin: date_type | None = None                                   # rangé
+    km_depart: float = Field(default=0, ge=0, le=500_000, allow_inf_nan=False)
+    limite_km: float | None = Field(default=None, gt=0, le=500_000, allow_inf_nan=False)
+
+    @field_validator("nom")
+    @classmethod
+    def _strip_nom(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Donne un nom")
+        return v.strip()
+
+class GearChoice(BaseModel):
+    gear_id: int
+    utilise: bool
 
 
 # --- Tâches ---
