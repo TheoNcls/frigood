@@ -168,9 +168,10 @@ def smooth(values: list[float | None], half: int = 3) -> list[float | None]:
 SPLIT_STEPS = (1000, 2000, 5000, 10_000)
 
 
-def splits(points: dict, summary: dict, step: int | None = None, breaks: list[int] = []) -> dict | None:
+def splits(points: dict, summary: dict, step: int | None = None, breaks: list[int] = [], flat: list[float] | None = None) -> dict | None:
     """Temps, FC et dénivelé par tranche de `step` mètres ; sans choix : 1 km jusqu'à 30 km, puis 5 ou 10 km (vélo).
-    `breaks` : points où commence un nouveau morceau (activité réduite), sans dénivelé entre les deux."""
+    `breaks` : points où commence un nouveau morceau (activité réduite), sans dénivelé entre les deux ;
+    `flat` : distance équivalente à plat jusqu'à chaque point (course), pour l'allure ajustée à la pente."""
     if not points.get("d") or not points.get("t"):
         return None
     alt = None
@@ -183,36 +184,45 @@ def splits(points: dict, summary: dict, step: int | None = None, breaks: list[in
         if d is None or t is None or d < last:
             continue
         last = d
-        rows.append((d, t, alt[i] if alt else None, fc[i] if fc else None))
+        rows.append((d, t, alt[i] if alt else None, fc[i] if fc else None, flat[i] if flat else 0))
         piece.append(bisect_right(breaks, i))
     total = rows[-1][0] if rows else 0
     if total < 1000:
         return None
     step = step or (1000 if total <= 30_000 else 5000 if total <= 100_000 else 10_000)
     # Le dénivelé recalculé suit le total donné par Garmin (qui filtre le bruit à sa façon)
-    climbs = [max(b[2] - a[2], 0) if a[2] is not None and b[2] is not None and p == q else 0
-              for a, b, p, q in zip(rows, rows[1:], piece, piece[1:])]
-    gain = number(summary.get("elevationGain"))
-    ratio = min(max(gain / sum(climbs), 0.3), 2) if gain is not None and sum(climbs) > 5 else 1
+    heights = [b[2] - a[2] if a[2] is not None and b[2] is not None and p == q else 0
+               for a, b, p, q in zip(rows, rows[1:], piece, piece[1:])]
 
-    out, start_d, start_t = [], 0, rows[0][1]
-    beat = beat_time = up = 0.0
-    for (d1, t1, a1, _), (d2, t2, a2, h2), climb in zip(rows, rows[1:], climbs):
+    def official(measured: float, key: str) -> float:
+        given = number(summary.get(key))
+        return min(max(given / measured, 0.3), 2) if given is not None and measured > 5 else 1
+
+    ratio, ratio_down = official(sum(h for h in heights if h > 0), "elevationGain"), official(-sum(h for h in heights if h < 0), "elevationLoss")
+    out, start_d, start_t, start_flat = [], 0, rows[0][1], rows[0][4]
+    beat = beat_time = up = down = 0.0
+
+    def close(end_d: float, end_t: float, end_flat: float):
+        out.append({"de": start_d, "a": end_d, "duree_s": round(end_t - start_t), "fc": round(beat / beat_time) if beat_time else None,
+                    "d_plus": round(up * ratio) if alt else None, "d_moins": round(down * ratio_down) if alt else None,
+                    "vap_s_km": round((end_t - start_t) / (end_flat - start_flat) * 1000) if end_flat > start_flat else None})
+
+    for (d1, t1, _, _, e1), (d2, t2, _, h2, e2), height in zip(rows, rows[1:], heights):
         while d2 > d1 and d2 >= start_d + step:   # fin de tranche entre deux points
             share = (start_d + step - d1) / (d2 - d1)
-            end_t = t1 + (t2 - t1) * share
-            up += climb * share
-            out.append({"de": start_d, "a": start_d + step, "duree_s": round(end_t - start_t), "fc": round(beat / beat_time) if beat_time else None,
-                        "d_plus": round(up * ratio) if alt else None})
-            climb, d1, t1 = climb * (1 - share), start_d + step, end_t
-            start_d, start_t, beat, beat_time, up = start_d + step, end_t, 0.0, 0.0, 0.0
-        up += climb
+            end_t, end_flat = t1 + (t2 - t1) * share, e1 + (e2 - e1) * share
+            up += max(height, 0) * share
+            down += max(-height, 0) * share
+            close(start_d + step, end_t, end_flat)
+            height, d1, t1, e1 = height * (1 - share), start_d + step, end_t, end_flat
+            start_d, start_t, start_flat, beat, beat_time, up, down = start_d + step, end_t, end_flat, 0.0, 0.0, 0.0, 0.0
+        up += max(height, 0)
+        down += max(-height, 0)
         if h2 and t2 > t1:
             beat += h2 * (t2 - t1)
             beat_time += t2 - t1
     if total - start_d >= 50:   # dernière tranche, incomplète
-        out.append({"de": start_d, "a": total, "duree_s": round(rows[-1][1] - start_t), "fc": round(beat / beat_time) if beat_time else None,
-                    "d_plus": round(up * ratio) if alt else None})
+        close(total, rows[-1][1], rows[-1][4])
     return {"pas_m": step, "tranches": out}
 
 
@@ -265,6 +275,7 @@ def fetch_recent(api, db: Session, user: User, today: date) -> int:
 
 def track_response(activity: Activity, track: ActivityTrack, whole: bool = False) -> dict:
     """Points et tranches, sans les portions retirées ; `whole` : tous les points, pour choisir quoi retirer."""
+    from app import slope
     from app.garmin_crop import cut_points
 
     points = json.loads(track.points)
@@ -275,9 +286,14 @@ def track_response(activity: Activity, track: ActivityTrack, whole: bool = False
     if cuts:
         points, breaks = cut_points(points, cuts)
     summary = _summary(activity)
-    table = splits(points, summary, breaks=breaks)
+    # Pente, VAP et montées : calculées ici, jamais enregistrées
+    terrain = slope.read(points, breaks, type_key(summary) or (activity.activity_type.garmin_type_key if activity.activity_type else None) or "")
+    flat = terrain and terrain["plat"]
+    table = splits(points, summary, breaks=breaks, flat=flat)
     if table:
         # Toutes les longueurs qui découpent vraiment l'activité (pas 10 km pour 10,2 km)
         steps = [s for s in SPLIT_STEPS if s == table["pas_m"] or table["tranches"][-1]["a"] >= s * 1.2]
-        table["choix"] = [splits(points, summary, s, breaks) for s in steps]
-    return {"statut": "ok", "points": points, "coupes": cuts, "coupures": breaks, "kilometres": table}
+        table["choix"] = [splits(points, summary, s, breaks, flat) for s in steps]
+    if terrain:
+        points = {**points, **{k: terrain[k] for k in ("pente", "vap") if terrain[k]}}
+    return {"statut": "ok", "points": points, "coupes": cuts, "coupures": breaks, "kilometres": table, "relief": terrain and terrain["relief"]}

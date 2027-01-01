@@ -16,6 +16,8 @@ interface Measure {
   to: number;
   span: number;
   area: boolean;
+  /** Deuxième courbe, sur la même échelle */
+  other?: { label: string; color: string; values: (number | null)[] };
 }
 
 /** Une mesure, avec l'échelle de la partie affichée. */
@@ -26,8 +28,8 @@ interface Panel extends Measure {
 
 const HEIGHT = 84;
 
-/** `calm` : secondes de lissage de la vitesse, trop hachée sans ça. */
-function measures(p: TrackPoints, onFoot: boolean, calm: number): Measure[] {
+/** `calm` : secondes de lissage de la vitesse, trop hachée sans ça ; `vap` : avec l'allure ajustée à la pente. */
+function measures(p: TrackPoints, onFoot: boolean, calm: number, vap: boolean): Measure[] {
   const out: Measure[] = [];
   const add = (key: string, label: string, color: string, values: (number | null)[] | undefined, format: (v: number) => string,
     { from = 0, to = 1, span = 1, area = false } = {}) => {
@@ -37,6 +39,8 @@ function measures(p: TrackPoints, onFoot: boolean, calm: number): Measure[] {
   // Tracée en vitesse (plus haut = plus rapide) ; les arrêts et les sauts du GPS n'écrasent pas la courbe
   add("v", onFoot ? "Allure" : "Vitesse", "#257de0", p.v && smooth(p.v, p.t, calm), (v) => (onFoot ? (v > 0.4 ? `${pace(1000 / v)}/km` : "à l'arrêt") : `${fmt(v * 3.6, 1)} km/h`),
     { from: 0.03, to: 0.99, span: 0.5 });
+  const speed = out.find((m) => m.key === "v");
+  if (speed && vap && p.vap) speed.other = { label: "VAP", color: "#e5642a", values: smooth(p.vap, p.t, calm) };
   add("fc", "Fréquence cardiaque", "#ec4647", p.fc, (v) => `${fmt(v)} bpm`, { span: 20 });
   add("cad", "Cadence", "#6a4ce2", p.cad && smooth(p.cad, p.t, Math.min(8, calm)), (v) => `${fmt(v)} ${onFoot ? "pas/min" : "tr/min"}`, { from: 0.05, span: 10 });
   add("w", "Puissance", "#00836a", p.w && smooth(p.w, p.t, Math.min(8, calm)), (v) => `${fmt(v)} W`, { to: 0.99, span: 40 });
@@ -45,7 +49,7 @@ function measures(p: TrackPoints, onFoot: boolean, calm: number): Measure[] {
 
 /** Échelle ajustée à la partie affichée : en zoomant, les petites variations se voient. */
 function scaled(m: Measure, [a, b]: Run): Panel {
-  const shown = m.values.slice(a, b + 1);
+  const shown = [...m.values.slice(a, b + 1), ...(m.other?.values.slice(a, b + 1) ?? [])];
   let low = quantile(shown, m.from);
   let high = quantile(shown, m.to);
   if (high - low < m.span) { const mid = (high + low) / 2; low = mid - m.span / 2; high = mid + m.span / 2; }
@@ -61,11 +65,12 @@ const DRAG_PX = 8;   // en dessous, la souris a juste cliqué
  * Courbes de la sortie, une par mesure et sur le même axe : le curseur est commun, et suit la carte.
  * Zoom : tirer à la souris, écarter deux doigts, pincer le pavé tactile, ou les boutons ; `onZoom` reçoit la partie affichée.
  */
-export default function TrackCharts({ points, cursor, highlight, onFoot, onZoom }: {
+export default function TrackCharts({ points, cursor, highlight, onFoot, vap = false, onZoom }: {
   points: TrackPoints;
   cursor: Cursor;
   highlight: Run | null;
   onFoot: boolean;
+  vap?: boolean;
   onZoom?: (part: Run | null) => void;
 }) {
   const axes = useMemo(() => ({ distance: axis(points.d), temps: axis(points.t) }), [points]);
@@ -81,7 +86,7 @@ export default function TrackCharts({ points, cursor, highlight, onFoot, onZoom 
   // Plus on zoome, moins la vitesse est lissée : le détail apparaît
   const shownS = axes.temps ? axes.temps[last] - axes.temps[first] : Infinity;
   const calm = shownS < 300 ? 5 : shownS < 1200 ? 8 : 15;
-  const all = useMemo(() => measures(points, onFoot, calm), [points, onFoot, calm]);
+  const all = useMemo(() => measures(points, onFoot, calm, vap), [points, onFoot, calm, vap]);
   const panels = useMemo(() => all.map((m) => scaled(m, [first, last])), [all, first, last]);
   const box = useRef<HTMLDivElement>(null);
   const [select, setSelect] = useState<[number, number] | null>(null);   // tirée à la souris, en parts de la largeur
@@ -257,9 +262,9 @@ export default function TrackCharts({ points, cursor, highlight, onFoot, onZoom 
       {/* Sous les courbes : en apparaissant pendant le geste, rien ne se décale sous les doigts */}
       {(part || aim) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100 px-3 py-1.5 text-xs text-slate-700">
-          {part ? <PartSummary points={points} part={part} onFoot={onFoot} /> : <span>Une tranche est choisie.</span>}
+          {part ? <PartSummary points={points} part={part} onFoot={onFoot} vap={vap} /> : <span>Une portion est choisie.</span>}
           <span className="flex gap-1">
-            {aim && <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => show(xs[aim[0]], xs[aim[1]])}>Zoomer sur la tranche</button>}
+            {aim && <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => show(xs[aim[0]], xs[aim[1]])}>Zoomer sur la portion</button>}
             {part && <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={reset}>Tout voir</button>}
           </span>
         </div>
@@ -267,6 +272,8 @@ export default function TrackCharts({ points, cursor, highlight, onFoot, onZoom 
     </div>
   );
 }
+
+const signed = (v: number) => `${v > 0 ? "+" : ""}${fmt(v)}`;
 
 /** « 143 à 175 bpm » : l'unité une seule fois. */
 function range(a: string, b: string): string {
@@ -284,21 +291,22 @@ const PanelPlot = memo(function PanelPlot({ panel: p, xs, first, last: end, widt
   const zoomed = first > 0 || end < xs.length - 1;
   const x = (v: number) => ((v - low) / size) * width;
   const ticks = Array.from({ length: Math.floor(xs[end] / step) - Math.ceil(low / step) + 1 }, (_, i) => (Math.ceil(low / step) + i) * step);
-  const { line, area } = useMemo(() => {
-    let line = "";
-    let area = "";
-    let start: number | null = null;
-    let last = 0;
-    for (let i = first; i <= end; i++) {
-      const v = p.values[i];
-      if (v === null) continue;
-      const px = ((xs[i] - low) / size) * width;
-      line += `${start === null ? "M" : "L"}${px.toFixed(1)} ${y(p, v).toFixed(1)}`;
-      start ??= px;
-      last = px;
-    }
-    if (p.area && start !== null) area = `${line}L${last.toFixed(1)} ${HEIGHT}L${(start as number).toFixed(1)} ${HEIGHT}Z`;
-    return { line, area };
+  const { line, area, other } = useMemo(() => {
+    const draw = (values: (number | null)[]) => {
+      let line = "";
+      let start: number | null = null;
+      let last = 0;
+      for (let i = first; i <= end; i++) {
+        const v = values[i];
+        if (v === null) continue;
+        const px = ((xs[i] - low) / size) * width;
+        line += `${start === null ? "M" : "L"}${px.toFixed(1)} ${y(p, v).toFixed(1)}`;
+        start ??= px;
+        last = px;
+      }
+      return { line, area: p.area && start !== null ? `${line}L${last.toFixed(1)} ${HEIGHT}L${(start as number).toFixed(1)} ${HEIGHT}Z` : "" };
+    };
+    return { ...draw(p.values), other: p.other && draw(p.other.values).line };
   }, [p, xs, first, end, low, size, width]);
   const known = p.values.slice(first, end + 1).filter((v): v is number => v !== null);
   const marked = highlight && highlight[1] > first && highlight[0] < end ? [Math.max(highlight[0], first), Math.min(highlight[1], end)] : null;
@@ -308,17 +316,20 @@ const PanelPlot = memo(function PanelPlot({ panel: p, xs, first, last: end, widt
   return (
     <div className="mb-2">
       <div className="mb-0.5 flex items-baseline justify-between text-xs">
-        <span className="flex items-center gap-1.5 font-medium text-slate-700"><span className="h-0.5 w-3 rounded" style={{ background: p.color }} />{p.label}</span>
+        <span className="flex items-center gap-1.5 font-medium text-slate-700"><span className="h-0.5 w-3 rounded" style={{ background: p.color }} />{p.label}
+          {p.other && <><span className="ml-2 h-0.5 w-3 rounded" style={{ background: p.other.color }} />{p.other.label}</>}
+        </span>
         <span className="text-slate-500">
           {/* Les moyennes officielles sont en haut de la page : ici, seulement l'étendue de la courbe */}
           {!known.length ? "" : p.key === "alt" || zoomed ? range(p.format(bottom), p.format(top)) : `max ${p.format(top)}`}
         </span>
       </div>
-      <svg width={width} height={HEIGHT} className="block overflow-visible" aria-hidden>
+      <svg width={width} height={HEIGHT} className="block max-w-full overflow-visible" aria-hidden>
         {marked && <rect x={x(xs[marked[0]])} width={Math.max(2, x(xs[marked[1]]) - x(xs[marked[0]]))} height={HEIGHT} fill="#0f172a" opacity={0.08} />}
         {ticks.map((v) => <line key={v} x1={x(v)} x2={x(v)} y1={0} y2={HEIGHT} stroke="#e7e7e7" />)}
         <line x1={0} x2={width} y1={HEIGHT} y2={HEIGHT} stroke="#c2c2c2" />
         {p.area && <path d={area} fill={p.color} opacity={0.22} />}
+        {other && <path d={other} fill="none" stroke={p.other!.color} strokeWidth={1.75} strokeLinejoin="round" />}
         <path d={line} fill="none" stroke={p.color} strokeWidth={p.area ? 1.5 : 1.75} strokeLinejoin="round" />
       </svg>
     </div>
@@ -349,14 +360,14 @@ function Overview({ measure, xs, low, high, total, width, onMove }: {
       }}
       onPointerMove={(e) => { if (grab.current !== null) onMove(at(e) - grab.current); }}
       onPointerUp={() => { grab.current = null; }} onPointerCancel={() => { grab.current = null; }}>
-      <svg width={width} height={32} className="block" aria-hidden>{line && <path d={`M${line}`} fill="none" stroke="#94a3b8" strokeWidth={1.25} />}</svg>
+      <svg width={width} height={32} className="block max-w-full" aria-hidden>{line && <path d={`M${line}`} fill="none" stroke="#94a3b8" strokeWidth={1.25} />}</svg>
       <div className="absolute inset-y-0 min-w-[10px] rounded-md border-2 border-brand-600 bg-brand-500/20" style={{ left: `${(low / total) * 100}%`, width: `${((high - low) / total) * 100}%` }} />
     </div>
   );
 }
 
 /** Chiffres de la partie affichée. */
-function PartSummary({ points, part: [a, b], onFoot }: { points: TrackPoints; part: Run; onFoot: boolean }) {
+function PartSummary({ points, part: [a, b], onFoot, vap }: { points: TrackPoints; part: Run; onFoot: boolean; vap: boolean }) {
   const text = useMemo(() => {
     const [d, t] = [axis(points.d), axis(points.t)];
     const metres = d ? d[b] - d[a] : 0;
@@ -369,11 +380,22 @@ function PartSummary({ points, part: [a, b], onFoot }: { points: TrackPoints; pa
       if (fc !== null) { beats += fc * s; time += s; }
     }
     const speed = seconds ? metres / seconds : 0;
+    // Même rapport que celui des deux courbes, appliqué à l'allure de la partie
+    let run = 0;
+    let adjusted = 0;
+    if (vap && points.v && points.vap) for (let i = a + 1; i <= b; i++) {
+      const s = t ? t[i] - t[i - 1] : 1;
+      run += (points.v[i] ?? 0) * s;
+      adjusted += (points.vap[i] ?? 0) * s;
+    }
+    const known = points.alt?.slice(a, b + 1).filter((v): v is number => v !== null) ?? [];
+    const slope = points.pente && metres > 0 && known.length > 1 ? ((known[known.length - 1] - known[0]) / metres) * 100 : 0;
     return [
       metres > 0 && `${fmt(metres / 1000, 2)} km`, seconds > 0 && clock(seconds),
-      speed > 0.2 && (onFoot ? `${pace(1 / speed * 1000)}/km` : `${fmt(speed * 3.6, 1)} km/h`), time > 0 && `${fmt(beats / time)} bpm en moyenne`,
+      speed > 0.2 && (onFoot ? `${pace(1 / speed * 1000)}/km` : `${fmt(speed * 3.6, 1)} km/h`), speed > 0.2 && run > 0 && `VAP ${pace((1000 / speed) * (run / adjusted))}/km`,
+      Math.abs(slope) >= 1 && `pente ${signed(slope)} %`, time > 0 && `${fmt(beats / time)} bpm en moyenne`,
     ].filter(Boolean).join(" · ");
-  }, [points, a, b, onFoot]);
+  }, [points, a, b, onFoot, vap]);
   return <span><b className="text-slate-900">Partie affichée</b> : {text}</span>;
 }
 
@@ -391,18 +413,26 @@ const TOUCH = () => window.matchMedia("(pointer: coarse)").matches;
 /** Valeurs au point survolé ; sans survol, ce qu'il faut faire pour les voir. */
 function Readout({ points, cursor, panels }: { points: TrackPoints; cursor: Cursor; panels: Panel[] }) {
   const i = useCursor(cursor);
-  if (i === null) return <p className="min-h-[2.5rem] text-xs text-slate-500 sm:min-h-0">{TOUCH() ? "Glisse un doigt pour lire les courbes, écarte deux doigts pour zoomer." : "Passe la souris sur les courbes pour les lire, tire pour zoomer sur une partie."}</p>;
+  // Sur téléphone : autant de lignes avec ou sans valeurs, pour que les courbes ne bougent pas sous le doigt
+  const room = panels.some((p) => p.other) ? "min-h-[3rem]" : "min-h-[2.5rem]";
+  if (i === null) return <p className={`${room} text-xs text-slate-500 sm:min-h-0`}>{TOUCH() ? "Glisse un doigt pour lire les courbes, écarte deux doigts pour zoomer." : "Passe la souris sur les courbes pour les lire, tire pour zoomer sur une partie."}</p>;
   const d = points.d?.[i];
   const t = points.t?.[i];
   const temp = points.temp?.[i];
+  const slope = points.pente?.[i];
   return (
-    <p className="flex min-h-[2.5rem] flex-wrap gap-x-3 text-xs text-slate-600 sm:min-h-0" aria-live="polite">
+    <p className={`flex ${room} flex-wrap content-start gap-x-3 text-xs text-slate-600 sm:min-h-0`} aria-live="polite">
       {d !== null && d !== undefined && <b className="text-slate-900">{fmt(d / 1000, 2)} km</b>}
       {t !== null && t !== undefined && <b className="text-slate-900">{clock(t)}</b>}
       {panels.map((p) => {
         const v = p.values[i];
+        const o = p.other?.values[i];
         return v === null || v === undefined ? null : (
-          <span key={p.key} className="inline-flex items-center gap-1"><span className="h-0.5 w-2.5 rounded" style={{ background: p.color }} />{p.format(v)}</span>
+          <span key={p.key} className="inline-flex items-center gap-1">
+            <span className="h-0.5 w-2.5 rounded" style={{ background: p.color }} />{p.format(v)}
+            {p.key === "alt" && slope !== null && slope !== undefined && <span>({signed(slope)} %)</span>}
+            {o !== null && o !== undefined && o > 0.4 && <><span className="ml-2 h-0.5 w-2.5 rounded" style={{ background: p.other!.color }} />{p.other!.label} {p.format(o)}</>}
+          </span>
         );
       })}
       {temp !== null && temp !== undefined && <span>{fmt(temp)} °C</span>}

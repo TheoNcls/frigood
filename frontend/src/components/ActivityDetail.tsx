@@ -139,17 +139,20 @@ function EffectBar({ label, value }: { label: string; value: number | null | und
 
 const has = (...values: unknown[]) => values.some((v) => v !== null && v !== undefined && v !== 0);
 
-/** Chiffres principaux d'une activité Garmin, sans ceux que la montre ne donne pas. */
-export function keyFigures(d: Details): { label: string; value: string; hint?: string }[] {
+/** Chiffres principaux d'une activité Garmin, sans ceux que la montre ne donne pas. `vap` : calculée sur le parcours, quand on l'a. */
+export function keyFigures(d: Details, vap?: number | null): { label: string; value: string; hint?: string }[] {
   const moving = d.duree_mouvement_s || d.duree_s;
+  const garmin = d.allure_ajustee_s_km !== d.allure_s_km ? d.allure_ajustee_s_km : null;
+  const effort = d.allure_s_km && d.distance_km && (d.denivele_pos_m ?? 0) >= Math.max(100, d.distance_km * 15) ? d.distance_km + d.denivele_pos_m! / 100 : null;
   const stopped = d.duree_mouvement_s && d.duree_s && d.duree_s - d.duree_mouvement_s > 60;
   const all: [string, string | null | undefined, string?][] = [
     ["Durée", duration(moving), stopped ? `${duration(d.duree_s)} au total` : undefined],
     ["Distance", d.distance_km ? `${fmt(d.distance_km, 2)} km` : null],
     ["Allure moyenne", pace(d.allure_s_km, "/km") ?? pace(d.allure_s_100m, "/100 m")],
-    ["Allure ajustée (pente)", d.allure_ajustee_s_km && d.allure_ajustee_s_km !== d.allure_s_km ? pace(d.allure_ajustee_s_km, "/km") : null, "effort équivalent à plat"],
+    ["VAP", pace(vap ?? garmin, "/km"), vap && garmin && Math.abs(vap - garmin) >= 3 ? `ajustée à la pente (Garmin : ${pace(garmin)})` : "allure ajustée à la pente"],
     ["Vitesse moyenne", !d.allure_s_km && !d.allure_s_100m && d.vitesse_moy_kmh ? `${fmt(d.vitesse_moy_kmh, 1)} km/h` : null, d.vitesse_max_kmh ? `max ${fmt(d.vitesse_max_kmh, 1)} km/h` : undefined],
     ["Dénivelé", d.denivele_pos_m ? `+${fmt(d.denivele_pos_m)} m` : null, d.denivele_neg_m ? `−${fmt(d.denivele_neg_m)} m` : undefined],
+    ["Km-effort", effort ? fmt(effort, 1) : null, "km + D+ ÷ 100"],
     ["Calories", d.calories ? `${fmt(d.calories)} kcal` : null],
     ["FC moyenne", d.fc_moy ? `${d.fc_moy} bpm` : null, d.fc_max ? `max ${d.fc_max} bpm` : undefined],
     ["Body battery", d.body_battery ? `${d.body_battery > 0 ? "+" : ""}${d.body_battery}` : null],

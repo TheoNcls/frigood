@@ -35,7 +35,7 @@ interface Lap {
   verdict?: Verdict | null;
 }
 
-interface LapsResponse {
+export interface LapsResponse {
   statut: "ok" | "a_recuperer" | "indisponible";
   tours: Lap[];
   seance?: { titre: string; etapes: number; correspondance: boolean; marge_allure_s: number } | null;
@@ -258,7 +258,7 @@ function LapCard({ lap, paceSport, margin }: { lap: Lap; paceSport: boolean; mar
     km(lap.distance_m),
     duration(lap.duree_s),
     paceSport ? (lap.allure_s_km ? `${pace(lap.allure_s_km)}/km` : null) : lap.vitesse_kmh ? `${fmt(lap.vitesse_kmh, 1)} km/h` : null,
-    lap.allure_ajustee_s_km && lap.allure_ajustee_s_km !== lap.allure_s_km ? `ajustée pente ${pace(lap.allure_ajustee_s_km)}` : null,
+    lap.allure_ajustee_s_km && lap.allure_ajustee_s_km !== lap.allure_s_km ? `VAP ${pace(lap.allure_ajustee_s_km)}` : null,
     lap.fc_moy ? `FC ${lap.fc_moy}${lap.fc_max ? ` (max ${lap.fc_max})` : ""}` : null,
     lap.cadence ? `${lap.cadence} ${paceSport ? "pas/min" : "tr/min"}` : null,
     lap.puissance_w ? `${lap.puissance_w} W` : null,

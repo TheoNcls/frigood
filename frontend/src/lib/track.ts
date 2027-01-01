@@ -12,6 +12,9 @@ export interface TrackPoints {
   cad?: (number | null)[];
   w?: (number | null)[];
   temp?: (number | null)[];
+  /** Calculées par le serveur : pente (%), et vitesse ajustée à la pente (m/s, course seulement). */
+  pente?: (number | null)[];
+  vap?: (number | null)[];
 }
 
 export interface Split {
@@ -20,7 +23,52 @@ export interface Split {
   duree_s: number;
   fc: number | null;
   d_plus: number | null;
+  d_moins: number | null;
+  vap_s_km: number | null;
 }
+
+export interface Climb {
+  de: number;
+  a: number;
+  d_plus: number;
+  pente: number;
+  duree_s: number;
+  /** Mètres de dénivelé par heure */
+  vam: number | null;
+  vap_s_km: number | null;
+  fc: number | null;
+}
+
+export interface Terrain {
+  cle: string;
+  duree_s: number;
+  distance_m: number;
+  allure_s_km: number | null;
+  vap_s_km: number | null;
+  fc: number | null;
+}
+
+/** Montées ; et, en course à pied, ce que la pente change. */
+export interface Relief {
+  montees: Climb[];
+  montees_en_plus: number;
+  /** Distance équivalente à plat, pour un mètre parcouru */
+  rapport?: number | null;
+  terrains?: Terrain[];
+  marche_s?: number;
+  marche_montee_s?: number;
+  mouvement_s?: number;
+  tenue?: { debut: { vap_s_km: number; fc: number }; fin: { vap_s_km: number; fc: number }; derive_pct: number } | null;
+}
+
+/** Du plus raide en descente au plus raide en montée. `from` : pente (%) où commence chaque terrain, comme sur le serveur. */
+export const TERRAINS = [
+  { key: "descente_raide", label: "Descente raide", range: "plus de 12 %", from: -Infinity, color: "#1757ac" },
+  { key: "descente", label: "Descente", range: "3 à 12 %", from: -12, color: "#6aabf1" },
+  { key: "plat", label: "Plat", range: "moins de 3 %", from: -3, color: "#a3a3a3" },
+  { key: "montee", label: "Montée", range: "3 à 12 %", from: 3, color: "#f0898a" },
+  { key: "montee_raide", label: "Montée raide", range: "plus de 12 %", from: 12, color: "#b52a2c" },
+];
 
 export interface TrackResponse {
   statut: "ok" | "a_recuperer" | "indisponible";
@@ -30,6 +78,7 @@ export interface TrackResponse {
   /** Portions retirées, dans l'activité entière ; et points (recollés) où le tracé s'interrompt. */
   coupes?: Run[];
   coupures?: number[];
+  relief?: Relief | null;
 }
 
 export interface SplitTable {

@@ -5,7 +5,7 @@ import { Maximize2, Minimize2, Mountain } from "lucide-react";
 import { pace } from "../lib/activity";
 import { BASES, END, HIGHLIGHT, START, inFrance, type BaseKey, type MapLines, type PlacedPoint } from "../lib/mapBases";
 import { fmt } from "../lib/nutrition";
-import { quantile, smooth, type Cursor, type Run, type TrackPoints } from "../lib/track";
+import { TERRAINS, quantile, smooth, type Cursor, type Run, type TrackPoints } from "../lib/track";
 import { useToast } from "./Toast";
 import { Spinner } from "./ui";
 
@@ -27,7 +27,7 @@ const savedBase = (view: keyof typeof BASE_KEYS): BaseKey | null => {
   }
 };
 
-type ColorMode = "uni" | "allure" | "fc" | "altitude";
+type ColorMode = "uni" | "allure" | "fc" | "altitude" | "pente";
 const TRACK = "#e5642a";
 // Du plus clair au plus foncé : la même teinte, lisible sur tous les fonds grâce au liseré
 const RAMP = ["#f3935c", "#e0692a", "#bd4c17", "#8f350d", "#5a1f07"];
@@ -95,6 +95,12 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
         : ramp(points.fc, (v) => `${fmt(v)} bpm`);
     }
     if (points.alt) out.altitude = ramp(points.alt, (v) => `${fmt(v)} m`);
+    if (points.pente) {
+      out.pente = {
+        classes: points.pente.map((v) => (v === null ? null : TERRAINS.filter((t) => v >= t.from).length - 1)),
+        colors: TERRAINS.map((t) => t.color), labels: ["< −12 %", "−12 à −3", "plat", "3 à 12", "> 12 %"],
+      };
+    }
     return out;
   }, [points, zones, onFoot]);
   const scale = scales[color];
@@ -233,7 +239,7 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
     // Au doigt, tourner et incliner demande toute la place
     if (window.matchMedia("(pointer: coarse)").matches) setFull(!three);
   };
-  const modes: [ColorMode, string][] = [["uni", "Uni"], ["allure", onFoot ? "Allure" : "Vitesse"], ["fc", "Fréquence cardiaque"], ["altitude", "Altitude"]];
+  const modes: [ColorMode, string][] = [["uni", "Uni"], ["allure", onFoot ? "Allure" : "Vitesse"], ["fc", "Fréquence cardiaque"], ["altitude", "Altitude"], ["pente", "Pente"]];
 
   return (
     <div className={full ? "fixed inset-0 z-[70] !m-0 flex flex-col bg-white" : "relative isolate overflow-hidden rounded-2xl border border-slate-200"}
@@ -272,7 +278,7 @@ export default function TrackMap({ points, cursor, highlight, onFoot, mountain, 
           </select>
         </label>
         {scale && (
-          <span className="flex items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {scale.labels.length === 2 && <span>{scale.labels[0]}</span>}
             {scale.colors.map((c, k) => (
               <span key={c} className="flex items-center gap-1">

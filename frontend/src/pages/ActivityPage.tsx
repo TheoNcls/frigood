@@ -9,6 +9,7 @@ import { useCurrentUser } from "../auth/AuthContext";
 import { ActivityContent, RemoveActivity, keyFigures, useActivityDetails } from "../components/ActivityDetail";
 import { ActivityGear } from "../components/ActivityGear";
 import { errorText } from "../components/ActivityLaps";
+import { ByTerrain, Climbs, Hold } from "../components/Relief";
 import { RecordBadges, SameRoute, useActivityMarks } from "../components/SameRoute";
 import TrackCharts from "../components/TrackCharts";
 import TrackCrop from "../components/TrackCrop";
@@ -17,7 +18,7 @@ import { Card, ErrorMessage, Segmented, Spinner } from "../components/ui";
 import { activityLabel, clock, duration, onFoot as isOnFoot, pace, sportIcon } from "../lib/activity";
 import { formatLong } from "../lib/dates";
 import { fmt } from "../lib/nutrition";
-import { axis, createCursor, nearestIndex, runsBetween, vehicle, type Run, type Split, type SplitTable, type TrackPoints, type TrackResponse } from "../lib/track";
+import { axis, createCursor, nearestIndex, runsBetween, vehicle, type Relief, type Run, type Split, type SplitTable, type TrackPoints, type TrackResponse } from "../lib/track";
 
 /** Une sortie en détail : carte, courbes liées à la carte, kilomètres, puis tous les chiffres Garmin. */
 export default function ActivityPage() {
@@ -65,6 +66,7 @@ export default function ActivityPage() {
   const label = activityLabel(a, types.byId);
   const d = details.data;
   const points = track.data?.points;
+  const ratio = track.data?.relief?.rapport;
 
   return (
     <div className="space-y-4">
@@ -94,7 +96,7 @@ export default function ActivityPage() {
       {d?.disponible && (
         <Card className="!py-3">
           <dl className="grid grid-cols-3 gap-x-3 gap-y-2.5 sm:flex sm:flex-wrap sm:gap-x-8">
-            {keyFigures(d).map((f) => (
+            {keyFigures(d, ratio && d.allure_s_km ? d.allure_s_km / ratio : null).map((f) => (
               <div key={f.label}>
                 <dt className="text-xs text-slate-500">{f.label}</dt>
                 <dd className="text-base font-bold text-slate-900 sm:text-lg">{f.value}</dd>
@@ -121,7 +123,7 @@ export default function ActivityPage() {
       )}
       {points && Object.keys(points).length > 0 && (cropping
         ? <TrackCrop activityId={a.id} typeKey={key ?? ""} onFoot={isOnFoot(key)} onClose={() => setCropping(false)} />
-        : <TrackView key={a.id} activityId={a.id} points={points} breaks={track.data?.coupures ?? NO_BREAKS} splits={track.data?.kilometres ?? null}
+        : <TrackView key={a.id} activityId={a.id} points={points} breaks={track.data?.coupures ?? NO_BREAKS} splits={track.data?.kilometres ?? null} relief={track.data?.relief ?? null}
             typeKey={key ?? ""} zones={user.zones_fc?.zones ?? NO_ZONES} passages={marks.data?.passages ?? NO_PASSAGES} onCrop={() => setCropping(true)} />
       )}
       {track.data?.statut === "ok" && !Object.keys(points ?? {}).length && (
@@ -150,11 +152,12 @@ function store(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* stockage indisponible */ }
 }
 
-function TrackView({ activityId, points, breaks, splits, typeKey, zones, passages, onCrop }: {
+function TrackView({ activityId, points, breaks, splits, relief, typeKey, zones, passages, onCrop }: {
   activityId: number;
   points: TrackPoints;
   breaks: number[];
   splits: TrackResponse["kilometres"] | null;
+  relief: Relief | null;
   typeKey: string;
   zones: { zone: number; min: number }[];
   passages: RoutePassage[];
@@ -162,6 +165,7 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, passage
 }) {
   const cursor = useMemo(createCursor, []);
   const [picked, setPicked] = useState<number | null>(null);
+  const [climb, setClimb] = useState<number | null>(null);   // une tranche ou une montée, jamais les deux
   const [zoom, setZoom] = useState<Run | null>(null);   // partie des courbes affichée, montrée aussi sur la carte
   const foot = isOnFoot(typeKey);
   const mountain = ["trail", "hiking", "ski", "mountain"].some((k) => typeKey.includes(k));
@@ -171,10 +175,12 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, passage
   const runs = useMemo(() => (breaks.length ? runsBetween(breaks, points.t?.length ?? 0) : undefined), [breaks, points]);
   const car = useMemo(() => vehicle(points, typeKey), [points, typeKey]);
   const [refused, setRefused] = useState(() => stored(NOT_CAR).split(",").includes(String(activityId)));
+  // Sur du plat, la VAP répète l'allure : ni deuxième courbe, ni colonne
+  const vap = !!splits?.tranches.some((s) => s.vap_s_km && s.a - s.de >= 500 && Math.abs(s.vap_s_km - (s.duree_s / (s.a - s.de)) * 1000) >= 5);
   const highlight = useMemo<Run | null>(() => {
-    const s = picked === null ? null : table?.tranches[picked];
+    const s = climb !== null ? relief?.montees[climb] : picked === null ? null : table?.tranches[picked];
     return s && distance ? [nearestIndex(distance, s.de), nearestIndex(distance, s.a)] : null;
-  }, [picked, table, distance]);
+  }, [climb, relief, picked, table, distance]);
 
   return (
     <>
@@ -188,21 +194,31 @@ function TrackView({ activityId, points, breaks, splits, typeKey, zones, passage
         </div>
       )}
       <TrackMap points={points} cursor={cursor} highlight={highlight ?? zoom} runs={runs} onFoot={foot} mountain={mountain} zones={zones} />
-      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} onZoom={setZoom} /></Card>
+      <Card title="Courbes"><TrackCharts points={points} cursor={cursor} highlight={highlight} onFoot={foot} vap={vap} onZoom={setZoom} /></Card>
       {splits && table && splits.tranches.length > 1 && (
-        <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} picked={picked} onPick={setPicked}
+        <Splits splits={table} choices={splits.choix ?? []} onFoot={foot} vap={vap} picked={picked} onPick={(i) => { setPicked(i); setClimb(null); }}
           onStep={(s) => { setStep(s); setPicked(null); store(stepKey(foot), String(s)); }} />
+      )}
+      {relief && (
+        <>
+          <div className="grid items-start gap-4 empty:hidden lg:grid-cols-2 lg:[&>*:only-child]:col-span-2">
+            <Climbs relief={relief} picked={climb} onPick={(i) => { setClimb(i); setPicked(null); }} />
+            <ByTerrain relief={relief} />
+          </div>
+          <Hold activityId={activityId} relief={relief} />
+        </>
       )}
       {passages.length > 1 && <SameRoute id={activityId} passages={passages} points={points} cursor={cursor} onFoot={foot} />}
     </>
   );
 }
 
-function Splits({ splits, choices, onStep, onFoot, picked, onPick }: {
+function Splits({ splits, choices, onStep, onFoot, vap, picked, onPick }: {
   splits: SplitTable;
   choices: SplitTable[];
   onStep: (pas_m: number) => void;
   onFoot: boolean;
+  vap: boolean;
   picked: number | null;
   onPick: (i: number | null) => void;
 }) {
@@ -211,8 +227,10 @@ function Splits({ splits, choices, onStep, onFoot, picked, onPick }: {
   const whole = rows.filter((s) => s.a - s.de >= splits.pas_m * 0.9);
   const max = Math.max(...whole.map(speed), 0.1);
   const best = whole.length > 1 ? whole.reduce((a, b) => (speed(b) > speed(a) ? b : a)) : null;
+  const hardest = vap && whole.length > 1 ? whole.reduce((a, b) => ((b.vap_s_km ?? Infinity) < (a.vap_s_km ?? Infinity) ? b : a)) : null;
   const hasFc = rows.some((s) => s.fc);
   const hasClimb = rows.some((s) => (s.d_plus ?? 0) >= 3);
+  const until = (s: Split) => (s.a % splits.pas_m === 0 ? fmt(s.a / 1000) : fmt(s.a / 1000, 1));
   const text = (s: Split) => (onFoot ? pace(1000 / Math.max(speed(s), 0.05)) : fmt(speed(s) * 3.6, 1));
 
   return (
@@ -222,11 +240,12 @@ function Splits({ splits, choices, onStep, onFoot, picked, onPick }: {
       <table className="w-full text-left text-sm">
         <thead className="text-xs text-slate-500">
           <tr>
-            <th className="w-14 py-1 font-medium">Km</th>
+            <th className={`${vap ? "w-9" : "w-14"} py-1 font-medium`}>Km</th>
             <th className="w-16 py-1 font-medium">{onFoot ? "Allure" : "km/h"}</th>
+            {vap && <th className="w-16 py-1 font-medium">VAP</th>}
             <th className="py-1 font-medium"><span className="sr-only">Comparaison</span></th>
-            {hasClimb && <th className="w-14 py-1 text-right font-medium">D+</th>}
-            {hasFc && <th className="w-12 py-1 text-right font-medium">FC</th>}
+            {hasClimb && <th className={`${vap ? "w-[5.25rem]" : "w-14"} py-1 text-right font-medium`}>{vap ? "D+ / D−" : "D+"}</th>}
+            {hasFc && <th className={`${vap ? "w-9" : "w-12"} py-1 text-right font-medium`}>FC</th>}
           </tr>
         </thead>
         <tbody className="tabular-nums">
@@ -234,20 +253,21 @@ function Splits({ splits, choices, onStep, onFoot, picked, onPick }: {
             <tr key={s.de} className={`cursor-pointer ${picked === i ? "bg-slate-100" : "hover:bg-slate-50"}`} onClick={() => onPick(picked === i ? null : i)}>
               <td className="py-1">
                 <button type="button" className="text-slate-600" aria-pressed={picked === i} title={`${clock(s.duree_s)} : voir sur la carte`}>
-                  {s.a % splits.pas_m === 0 ? fmt(s.a / 1000) : fmt(s.a / 1000, 1)}
+                  {until(s)}
                 </button>
               </td>
               <td className="whitespace-nowrap py-1 font-semibold text-slate-900">{text(s)}</td>
+              {vap && <td className="whitespace-nowrap py-1 text-slate-700">{pace(s.vap_s_km)}</td>}
               <td className="py-1 pr-2">
                 <span className="block h-3 rounded-r" style={{ width: `${Math.min(100, (speed(s) / max) * 100)}%`, background: "#257de0", opacity: s === best ? 1 : 0.45 }} />
               </td>
-              {hasClimb && <td className="py-1 text-right text-slate-600">{s.d_plus ? `+${s.d_plus}` : s.d_plus ?? ""}</td>}
+              {hasClimb && <td className="whitespace-nowrap py-1 text-right text-slate-600">{vap ? [s.d_plus && `+${s.d_plus}`, s.d_moins && `−${s.d_moins}`].filter(Boolean).join(" ") || 0 : s.d_plus ? `+${s.d_plus}` : s.d_plus ?? ""}</td>}
               {hasFc && <td className="py-1 text-right text-slate-600">{s.fc ?? ""}</td>}
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="mt-2 text-xs text-slate-500">{best && "En foncé : la portion la plus rapide. "}Touche une ligne pour la voir sur la carte et sur les courbes.</p>
+      <p className="mt-2 text-xs text-slate-500">{best && "En foncé : la portion la plus rapide. "}{hardest?.vap_s_km && hardest !== best && `En tenant compte de la pente : ${splits.pas_m === 1000 ? `le km ${until(hardest)}` : `du km ${hardest.de / 1000} au km ${until(hardest)}`} (VAP ${pace(hardest.vap_s_km)}). `}Touche une ligne pour la voir sur la carte et sur les courbes.</p>
     </Card>
   );
 }
