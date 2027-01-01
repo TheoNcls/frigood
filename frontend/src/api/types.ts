@@ -243,6 +243,128 @@ export interface MealLogCreate {
   fridge_item_id?: number | null;
 }
 
+export interface MealIdeaFood {
+  ingredient_id: number;
+  nom: string;
+  quantite: number;
+  unite: string;
+}
+
+/** Idée de repas : plat déjà prêt, recette faisable avec le frigo, ou assiette simple. Calories et protéines pour une portion. */
+export type MealIdea = {
+  nom: string;
+  calories: number;
+  proteines: number;
+  /** Jours avant la péremption de ce qu'elle permet de finir (3 au plus), ou du plat */
+  jours: number | null;
+} & (
+  | { type: "plat"; recipe_id: number; fridge_item_id: number; portions: number; reste: number }
+  | {
+      type: "recette";
+      recipe_id: number;
+      /** Portions faisables avec le frigo */
+      portions: number;
+      temps_preparation: number | null;
+      a_finir: { nom: string; jours: number }[];
+      manque: MealIdeaFood[];
+      a_verifier: string[];
+      /** Prix d'une portion, si celui de chaque ingrédient est connu */
+      cout: number | null;
+    }
+  | { type: "assiette"; aliments: (MealIdeaFood & { jours: number | null })[] }
+);
+
+export interface MealIdeas {
+  moment: Moment;
+  /** Ce qu'il reste à manger dans la journée ; null sans objectif */
+  restant: { calories: number; proteines: number | null } | null;
+  frigo_vide: boolean;
+  idees: MealIdea[];
+}
+
+/** Ce qu'on prend au magasin : des paquets, des unités ou un poids. */
+export interface Purchase {
+  nombre: number;
+  /** Contenu d'un paquet ou d'une unité (g / ml) */
+  pas: number;
+  mesure: "paquet" | "unite" | "poids";
+  a_acheter: number;
+  prix_estime: number | null;
+}
+
+export interface ShoppingArticle extends Omit<Purchase, "nombre" | "pas" | "mesure" | "a_acheter"> {
+  id: number;
+  /** null : texte libre, sans quantité ni prix */
+  ingredient_id: number | null;
+  nom: string;
+  categorie: string | null;
+  unite: string | null;
+  /** Recettes prévues qui en ont besoin */
+  pour: string | null;
+  coche: boolean;
+  nombre: number | null;
+  pas: number | null;
+  mesure: Purchase["mesure"] | null;
+  a_acheter: number | null;
+  prix_enseigne: string | null;
+  au_frigo: number;
+}
+
+export interface ShoppingSuggestion extends Purchase {
+  ingredient_id: number;
+  nom: string;
+  categorie: string | null;
+  unite: string;
+  quantite: number;
+  achats: number;
+  rythme_jours: number;
+  dernier_jours: number;
+  reste: number;
+}
+
+export interface ShoppingList {
+  articles: ShoppingArticle[];
+  recettes: { recipe_id: number; nom: string; portions: number }[];
+  suggestions: ShoppingSuggestion[];
+}
+
+export interface BudgetMonth {
+  /** AAAA-MM */
+  mois: string;
+  total: number;
+  tickets: number;
+  /** Produits ignorés des tickets : pas des aliments */
+  hors_frigo: number;
+  enseignes: { enseigne: string; total: number }[];
+  aliments: { ingredient_id: number; nom: string; total: number; achats: number }[];
+}
+
+export interface PriceChange {
+  id: number;
+  nom: string;
+  libelle: string;
+  enseigne: string;
+  prix_unite: string;
+  avant: number;
+  avant_date: string;
+  maintenant: number;
+  maintenant_date: string;
+  pct: number;
+  effet: number;
+  historique: { date: string; prix: number }[];
+}
+
+export interface BudgetData {
+  mois: BudgetMonth[];
+  /** Mois terminés avec au moins un ticket */
+  moyenne: number | null;
+  mois_complets: number;
+  precedent_meme_jour: number;
+  prix: PriceChange[];
+  panier: { pct: number; produits: number } | null;
+  perdu: { valeur: number; sans_prix: number; aliments: string[]; nombre: number } | null;
+}
+
 export interface ActivityType {
   id: number;
   nom: string;

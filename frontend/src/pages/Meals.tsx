@@ -7,6 +7,7 @@ import type { MealLog, MealLogCreate, Moment, TypeMesure } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import FoodPicker from "../components/FoodPicker";
 import FoodThumb from "../components/FoodThumb";
+import MealIdeas from "../components/MealIdeas";
 import Modal from "../components/Modal";
 import { DishPicker, PrepareRecipeModal } from "../components/Preparation";
 import QuickMeals, { copyOf, useAddMeals } from "../components/QuickMeals";
@@ -181,6 +182,9 @@ export default function Meals() {
       </Card>
 
       <QuickMeals date={date} moment={moment} />
+
+      {/* Seulement pour aujourd'hui : le frigo est celui de maintenant */}
+      {date === todayISO() && <MealIdeas key={moment} moment={moment} />}
 
       <div className="grid gap-4 lg:grid-cols-5">
         <Card title="Ajouter un repas" className="lg:col-span-2">

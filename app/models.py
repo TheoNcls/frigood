@@ -557,6 +557,42 @@ class ReceiptDraftLine(Base):
     date_peremption = Column(Date, nullable=True)     # vide = par défaut
 
 
+class ShoppingItem(Base):
+    """Article de la liste de courses : un aliment du catalogue, ou un texte libre (« papier toilette »)."""
+    __tablename__ = "shopping_items"
+    __table_args__ = (
+        Index("uq_shopping_item_ingredient", "user_id", "ingredient_id", unique=True, postgresql_where=text("ingredient_id IS NOT NULL")),
+    )
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id", ondelete="SET NULL"), nullable=True)
+    libelle = Column(String(200), nullable=False)   # nom de l'aliment recopié : reste lisible s'il quitte le catalogue
+    # Besoins en g / ml, arrondis au paquet à l'affichage : demandé par la personne, et calculé pour les recettes prévues.
+    # On achète le plus grand des deux ; les deux vides = comme d'habitude
+    quantite = Column(Float, nullable=True)
+    quantite_recettes = Column(Float, nullable=True)
+    pour = Column(String(300), nullable=True)       # recettes prévues qui en ont besoin, séparées par « · »
+    coche = Column(Boolean, nullable=False, default=False, server_default=false())   # dans le chariot
+
+    ingredient = relationship("Ingredient")
+
+
+class ShoppingPlan(Base):
+    """Recette prévue, pour laquelle on fait les courses. Quitte la liste quand elle est préparée."""
+    __tablename__ = "shopping_plans"
+    __table_args__ = (UniqueConstraint("user_id", "recipe_id", name="uq_shopping_plan"),)
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    recipe_id = Column(Integer, ForeignKey("recipes.id", ondelete="CASCADE"), nullable=False)
+    portions = Column(Float, nullable=False)
+
+    recipe = relationship("Recipe")
+
+
 class Task(Base):
     __tablename__ = "tasks"
 

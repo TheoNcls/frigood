@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from app import shopping
 from app.database import get_db
 from app.models import FridgeItem, FridgeHistory, Ingredient, MealLog, Recipe, User
 from app.schemas import FridgeItemCreate, FridgeItemUpdate, FridgeItemRead, FridgeHistoryRead
@@ -9,6 +10,7 @@ from app.catalog_access import is_visible
 from app.fridge_service import (
     MAX_PREP_INGREDIENTS, cancel_preparation, consume_preparation_ingredients, create_preparation, log_history, remove_item,
 )
+from app.push_service import now_local
 
 router = APIRouter(tags=["fridge"], dependencies=[Depends(get_principal)])
 
@@ -99,10 +101,14 @@ def add_to_fridge(user_id: int, data: FridgeItemCreate, principal: Principal = D
     db.add(item)
     db.flush()
     log_history(db, user_id, item, data.quantite, "ajout")
+    if data.ingredient_id:
+        shopping.bought(db, user_id, {data.ingredient_id: data.quantite}, date_achat, receipt=False)
 
     # On retire du frigo les ingrédients utilisés (sans bloquer si absents)
     if prep and data.deduire_ingredients:
         consume_preparation_ingredients(db, user_id, prep)
+    if prep:
+        shopping.drop_plan(db, user_id, recipe.id, now_local().date())   # recette prévue : c'est fait
 
     db.commit()
     db.refresh(item)

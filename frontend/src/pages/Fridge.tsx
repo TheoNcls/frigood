@@ -1,9 +1,9 @@
 import { lazy, Suspense, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, History, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
-import { useFridge, useFridgeHistory, useIngredients, useReceiptDrafts, useRecipes } from "../api/queries";
+import { useFridge, useFridgeHistory, useIngredients, useReceiptDrafts, useRecipes, useShopping } from "../api/queries";
 import type { FridgeItem, TypeMesure } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { FoodBadges } from "../components/FoodBadges";
@@ -19,34 +19,58 @@ import {
 import { fmt } from "../lib/nutrition";
 import { usePickerIngredients, useUsageCounts } from "../lib/usage";
 
-type Tab = "contenu" | "ajouter" | "historique";
+const TABS = ["ajouter", "contenu", "courses", "budget", "historique"] as const;
+type Tab = (typeof TABS)[number];
 
 // Caméra et lecteur de code-barre chargés seulement au premier scan
 const ScanFoodModal = lazy(() => import("../components/ScanFoodModal"));
 const ReceiptImport = lazy(() => import("../components/ReceiptImport"));
+const Shopping = lazy(() => import("../components/Shopping"));
+const Budget = lazy(() => import("../components/Budget"));
 
 export default function Fridge() {
   const fridge = useFridge();
-  // « Ajouter » en premier : l'onglet s'ouvre dessus (sauf lien vers le contenu, ex. « À consommer vite » sur l'accueil)
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState<Tab>(params.get("onglet") === "contenu" ? "contenu" : "ajouter");
+  // « Ajouter » en premier : l'onglet s'ouvre dessus (sauf lien vers un autre, ex. « À consommer vite » sur l'accueil)
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TABS.find((t) => t === params.get("onglet")) ?? "ajouter";
+  // Dans l'adresse : revenir en arrière ou recharger la page (en magasin) garde l'onglet
+  const setTab = (t: Tab) => setParams(t === "ajouter" ? {} : { onglet: t }, { replace: true });
+  const [receipt, setReceipt] = useState(false);   // « Ajouter » s'ouvre sur le ticket
+  const addReceipt = () => { setReceipt(true); setTab("ajouter"); };
   const count = fridge.data?.length ?? 0;
+  const toBuy = (useShopping().data?.articles ?? []).filter((a) => !a.coche).length;
 
   return (
     <div className="space-y-4">
       <PageHeader title="🧊 Mon frigo" />
-      <Segmented
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: "ajouter", label: "Ajouter" },
-          { value: "contenu", label: `Contenu (${count})` },
-          { value: "historique", label: "Historique" },
-        ]}
-      />
-      {tab === "contenu" && <Contents onAdd={() => setTab("ajouter")} />}
-      {tab === "ajouter" && <AddForm onDone={() => setTab("contenu")} />}
-      {tab === "historique" && <HistoryList />}
+      {/* Quatre onglets tiennent sur un téléphone étroit ; l'historique s'ouvre depuis le contenu */}
+      <div className="[&_button]:px-2 sm:[&_button]:px-3">
+        <Segmented
+          value={tab === "historique" ? "contenu" : tab}
+          onChange={(t) => { setReceipt(false); setTab(t); }}
+          options={[
+            { value: "ajouter", label: "Ajouter" },
+            { value: "contenu", label: `Contenu (${count})` },
+            { value: "courses", label: toBuy ? `Courses (${toBuy})` : "Courses" },
+            { value: "budget", label: "Budget" },
+          ]}
+        />
+      </div>
+      {tab === "contenu" && (
+        <>
+          <Contents onAdd={() => setTab("ajouter")} />
+          <button type="button" className="btn-ghost -ml-2 text-brand-700" onClick={() => setTab("historique")}><History className="h-4 w-4" /> Historique du frigo</button>
+        </>
+      )}
+      {tab === "ajouter" && <AddForm key={receipt ? "ticket" : "tout"} receipt={receipt} onDone={() => setTab("contenu")} />}
+      {tab === "courses" && <Suspense fallback={<Spinner />}><Shopping onReceipt={addReceipt} /></Suspense>}
+      {tab === "budget" && <Suspense fallback={<Spinner />}><Budget onReceipt={addReceipt} /></Suspense>}
+      {tab === "historique" && (
+        <>
+          <button type="button" className="btn-ghost -ml-2" onClick={() => setTab("contenu")}><ArrowLeft className="h-4 w-4" /> Contenu du frigo</button>
+          <HistoryList />
+        </>
+      )}
     </div>
   );
 }
@@ -204,8 +228,8 @@ function RemovePanel({ item, onClose }: { item: FridgeItem; onClose: () => void 
   );
 }
 
-function AddForm({ onDone }: { onDone: () => void }) {
-  const [kind, setKind] = useState<"ingredient" | "recette" | "ticket">("ingredient");
+function AddForm({ onDone, receipt }: { onDone: () => void; receipt: boolean }) {
+  const [kind, setKind] = useState<"ingredient" | "recette" | "ticket">(receipt ? "ticket" : "ingredient");
   const drafts = useReceiptDrafts().data ?? [];
   const [openDraft, setOpenDraft] = useState<number | null>(null);
   return (

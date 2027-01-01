@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useAuth } from "../auth/AuthContext";
 import type {
-  Activity, ActivityType, BodyComposition, DailyRoutine, DailyStat, DayTargets, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog, ReceiptDraft,
-  Nutriment, Recipe, PlanMilestone, TaskOccurrence,
+  Activity, ActivityType, BodyComposition, BudgetData, DailyRoutine, DailyStat, DayTargets, FitnessMetric, FridgeHistory, FridgeItem, Habit, HabitLog, Ingredient, MealLog, ReceiptDraft,
+  MealIdeas, Moment, Nutriment, Recipe, PlanMilestone, ShoppingList, TaskOccurrence,
 } from "./types";
 
 const CATALOG_STALE = 2 * 60 * 1000;
@@ -127,6 +127,33 @@ export function useFridge() {
   return useQuery({
     queryKey: ["fridge", uid],
     queryFn: () => api<FridgeItem[]>(`/users/${uid}/fridge/`),
+  });
+}
+
+/** Idées de repas pour aujourd'hui. Sous « fridge », comme les courses : refaites dès que le frigo change. */
+export function useMealIdeas(moment: Moment, enabled = true) {
+  const uid = useUserId();
+  return useQuery({
+    queryKey: ["fridge", "idees", uid, moment],
+    queryFn: () => api<MealIdeas>(`/users/${uid}/idees_repas`, { query: { moment } }),
+    enabled,
+  });
+}
+
+export function useShopping() {
+  const uid = useUserId();
+  return useQuery({
+    queryKey: ["fridge", "courses", uid],
+    queryFn: () => api<ShoppingList>(`/users/${uid}/courses`),
+  });
+}
+
+/** Dépenses et prix d'après les tickets. Sous « receipts » : refait après chaque ticket ajouté ou supprimé. */
+export function useBudget() {
+  const uid = useUserId();
+  return useQuery({
+    queryKey: ["receipts", "budget", uid],
+    queryFn: () => api<BudgetData>(`/users/${uid}/budget`),
   });
 }
 

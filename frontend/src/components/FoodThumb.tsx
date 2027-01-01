@@ -1,26 +1,46 @@
 import { useState } from "react";
 import { usePreferences } from "../lib/preferences";
+import { searchKey } from "../lib/text";
 
-// Emoji de secours d'après la catégorie ou le nom (ingrédients sans photo : Claude, saisie manuelle)
+// Emoji de secours d'après la catégorie ou le nom (ingrédients sans photo : Claude, saisie manuelle).
+// Texte sans accents ; mots entiers pour les plus courts (« eau » n'est pas dans « poireau », ni « riz » dans « chorizo »)
 const EMOJI_RULES: [RegExp, string][] = [
-  [/boisson|eau|jus|soda|sirop|th[ée]|caf[ée]|lait (d'|de )?(amande|avoine|soja|riz|coco)|boissons/i, "🥤"],
-  [/fromage|yaourt|yogourt|skyr|cr[èe]me|beurre|lait|laitier/i, "🧀"],
-  [/[œo]euf/i, "🥚"],
-  [/pain|biscotte|brioche|viennoiserie/i, "🍞"],
-  [/p[âa]tes|riz|c[ée]r[ée]ale|avoine|flocon|muesli|quinoa|bl[ée]|semoule|farine/i, "🌾"],
-  [/lentille|pois|haricot|l[ée]gumineuse|f[èe]ve|tofu|soja|tempeh|seitan/i, "🫘"],
-  [/noix|amande|noisette|cacahu|graine|ol[ée]agineux|p[âa]te à tartiner/i, "🥜"],
-  [/huile|mati[èe]re grasse|margarine/i, "🫒"],
-  [/chocolat|bonbon|confiserie|sucr[ée]|biscuit|g[âa]teau|dessert|barre/i, "🍫"],
-  [/[ée]pice|sel|poivre|sauce|condiment|herbe/i, "🌶️"],
-  [/fruit|pomme|banane|orange|citron|fraise|poire|raisin|baie|agrume/i, "🍎"],
-  [/l[ée]gume|salade|carotte|tomate|courgette|[ée]pinard|chou|oignon|poivron|brocoli/i, "🥬"],
-  [/sardine|thon|poisson|jambon|poulet|viande|porc|b[œo]euf/i, "🍖"],
+  [/pommes? de terre|patates? douce|haricots? verts?|petits? pois|poireau|champignon/, "🥬"],
+  [/boisson|\b(eau|eaux|jus|the|thes)\b|soda|sirop|\bcafe|lait (d'|de )?(amande|avoine|soja|riz|coco)/, "🥤"],
+  [/fromage|yaourt|yogourt|skyr|creme|beurre|\blait/, "🧀"],
+  [/oeuf/, "🥚"],
+  [/\bpain|biscotte|brioche|viennoiserie/, "🍞"],
+  [/\bpates\b|\briz\b|cereale|avoine|flocon|muesli|quinoa|\bble\b|semoule|farine/, "🌾"],
+  [/lentille|\bpois\b|haricot|legumineuse|\bfeve|tofu|soja|tempeh|seitan/, "🫘"],
+  [/\bnoix|amande|noisette|cacahu|graine|oleagineux|pate a tartiner/, "🥜"],
+  [/huile|matieres? grasse|margarine/, "🫒"],
+  [/chocolat|bonbon|confiserie|\bsucre|biscuit|gateau|dessert|\bbarre/, "🍫"],
+  [/epice|\bsel\b|poivre\b|sauce|condiment|\bherbe/, "🌶️"],
+  [/fruit|\bpomme|banane|orange|citron|fraise|\bpoire|raisin|\bbaie|agrume/, "🍎"],
+  [/legume|salade|carotte|tomate|courgette|epinard|\bchou|oignon|poivron|brocoli/, "🥬"],
+  [/sardine|\bthon|poisson|jambon|poulet|viande|\bporc|boeuf/, "🍖"],
 ];
 
+const textOf = (nom: string, categorie?: string | null) => searchKey(`${categorie ?? ""} ${nom}`);
+
 export function foodEmoji(nom: string, categorie?: string | null): string {
-  const text = `${categorie ?? ""} ${nom}`;
+  const text = textOf(nom, categorie);
   return EMOJI_RULES.find(([re]) => re.test(text))?.[1] ?? "🥗";
+}
+
+/** Rayons du magasin, dans l'ordre où la liste de courses les montre. */
+export const RAYONS = ["Fruits et légumes", "Frais", "Viande et poisson", "Boulangerie", "Épicerie", "Boissons", "Surgelés", "Autres"] as const;
+const RAYON_EMOJI: Record<string, (typeof RAYONS)[number]> = {
+  "🍎": "Fruits et légumes", "🥬": "Fruits et légumes", "🧀": "Frais", "🥚": "Frais", "🍖": "Viande et poisson", "🍞": "Boulangerie",
+  "🌾": "Épicerie", "🫘": "Épicerie", "🥜": "Épicerie", "🫒": "Épicerie", "🍫": "Épicerie", "🌶️": "Épicerie", "🥤": "Boissons",
+};
+
+export function rayon(nom: string, categorie?: string | null): (typeof RAYONS)[number] {
+  const text = textOf(nom, categorie);
+  if (/surgele/.test(text)) return "Surgelés";
+  if (/conserve|\bbocal|concasse|coulis|compote|lait de coco/.test(text)) return "Épicerie";
+  if (/tofu|tempeh|seitan|\bfrais\b|\bfraiche/.test(text)) return "Frais";
+  return RAYON_EMOJI[foodEmoji(nom, categorie)] ?? "Autres";
 }
 
 const SIZES = { sm: "h-9 w-9 text-lg", md: "h-12 w-12 text-2xl", lg: "h-28 w-28 text-5xl" } as const;

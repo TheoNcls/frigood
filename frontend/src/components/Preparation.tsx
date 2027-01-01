@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChefHat, Plus, RotateCcw, X } from "lucide-react";
 import { api } from "../api/client";
@@ -95,13 +95,19 @@ export function useInvalidateFridge() {
  * pour le nombre de portions choisi. On décoche, on change une quantité, on ajoute un ingrédient :
  * le plat rejoint le frigo avec ce qui a réellement été cuisiné.
  */
-/** Depuis Repas : le plat préparé est aussitôt mangé en entier (toutes ses portions), dans ce repas. */
+/** Depuis Repas : le plat préparé est aussitôt mangé dans ce repas, en entier ou en partie (le reste va au frigo). */
 export interface EatNow {
   date: string;
   moment: Moment;
 }
 
-export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeItem) => void; eatNow?: EatNow }) {
+/** Recette déjà choisie (une idée de repas) : ce nombre de portions, dont une mangée tout de suite. */
+export interface InitialRecipe {
+  recipeId: number;
+  portions: number;
+}
+
+export function PrepareRecipeForm({ onDone, eatNow, initial }: { onDone: (item: FridgeItem) => void; eatNow?: EatNow; initial?: InitialRecipe }) {
   const user = useCurrentUser();
   const queryClient = useQueryClient();
   const ingredients = useIngredients();
@@ -122,9 +128,12 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
   const [deduire, setDeduire] = useState(true);
   const [dateAchat, setDateAchat] = useState(todayISO());
   const [peremption, setPeremption] = useState<string | null>(null);
+  const [eaten, setEaten] = useState<string | null>(null);   // portions mangées maintenant ; null : toutes
 
   const recipe = recipeId ? recipes.byId.get(recipeId) : undefined;
   const portionsNum = num(portions);
+  const eatenNum = eaten === null ? portionsNum : num(eaten);
+  const left = eatNow ? portionsNum - eatenNum : 0;
   const peremptionEffective = peremption ?? addDays(dateAchat, DUREE_RECETTE_DEFAUT);
   const fridgeIngIds = useMemo(() => new Set((fridge.data ?? []).flatMap((f) => (f.ingredient_id ? [f.ingredient_id] : []))), [fridge.data]);
 
@@ -135,15 +144,23 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
   // Différent de la recette : ingrédient retiré, option ou ingrédient ajouté, quantité changée
   const modified = !!recipe && !sameComposition(new Map(used.map((u) => [u.ingredient_id, u.quantite])), recipeComposition(recipe, scaledFor));
 
-  function chooseRecipe(id: number) {
+  function chooseRecipe(id: number, wanted?: number) {
     const r = recipes.byId.get(id);
-    const p = r?.portions || 1;
+    const p = wanted ?? (r?.portions || 1);
     setRecipeId(id);
     setPortions(String(p));
     setScaledFor(p);
     setRows(r ? recipeRows(r, p) : []);
     setAdding(false);
+    setEaten(wanted && wanted > 1 ? "1" : null);
   }
+
+  // Recette choisie d'avance : dès que la liste est chargée
+  const waiting = !!initial && recipeId === null && recipes.byId.has(initial.recipeId);
+  useEffect(() => {
+    if (waiting) chooseRecipe(initial!.recipeId, initial!.portions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting]);
 
   // Plus ou moins de portions : toutes les quantités suivent (y compris celles modifiées)
   function changePortions(v: string) {
@@ -181,13 +198,13 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
         },
       });
       if (!eatNow) return item;
-      // Préparer et manger : tout le plat dans ce repas (il quitte aussitôt le frigo)
+      // Préparer et manger : cette part du plat dans ce repas (mangé en entier, il quitte aussitôt le frigo)
       try {
         await api<MealLog>(`/users/${user.id}/meal_logs/`, {
           method: "POST",
           body: {
             date: eatNow.date, moment: eatNow.moment, recipe_id: item.recipe_id, fridge_item_id: item.id,
-            ingredient_id: null, quantite: portionsNum, type_mesure: "poids", notes: null,
+            ingredient_id: null, quantite: eatenNum, type_mesure: "poids", notes: null,
           },
         });
       } catch (e) {
@@ -200,7 +217,7 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
       invalidate();
       if (eatNow) {
         queryClient.invalidateQueries({ queryKey: ["meal_logs"] });
-        toast(`« ${recipe?.nom} » préparé et mangé : ${fmt(portionsNum, 1)} portion(s) (${MOMENT_LABELS[eatNow.moment].toLowerCase()})`);
+        toast(`« ${recipe?.nom} » préparé et mangé : ${fmt(eatenNum, 1)} portion(s) (${MOMENT_LABELS[eatNow.moment].toLowerCase()})${left > 0 ? `, ${fmt(left, 1)} au frigo` : ""}`);
       } else {
         toast(`« ${recipe?.nom} » préparé : ${fmt(portionsNum, 1)} portion(s) au frigo`);
       }
@@ -214,6 +231,7 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
     if (!recipe) return toast("Choisis une recette", "error");
     if (portionsNum <= 0) return toast("Indique le nombre de portions", "error");
     if (!used.length) return toast("Coche au moins un ingrédient", "error");
+    if (eatNow && (eatenNum <= 0 || left < 0)) return toast(`Tu peux manger jusqu'à ${fmt(portionsNum, 1)} portion(s) de ce plat`, "error");
     save.mutate();
   }
 
@@ -230,12 +248,19 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
 
       {recipe && (
         <>
-          <Field
-            label="Nombre de portions"
-            hint={`Recette prévue pour ${recipe.portions || 1} portion(s) : les quantités suivent le nombre de portions.`}
-          >
-            <input className="input max-w-[8rem]" type="number" min={0} step="any" value={portions} onChange={(e) => changePortions(e.target.value)} />
-          </Field>
+          <div className={eatNow ? "grid grid-cols-2 items-start gap-3" : ""}>
+            <Field
+              label={eatNow ? "Portions préparées" : "Nombre de portions"}
+              hint={`Recette prévue pour ${recipe.portions || 1} portion(s) : les quantités suivent${eatNow ? "." : " le nombre de portions."}`}
+            >
+              <input className="input max-w-[8rem]" type="number" min={0} step="any" value={portions} onChange={(e) => changePortions(e.target.value)} />
+            </Field>
+            {eatNow && (
+              <Field label="Mangées maintenant" hint={left > 0 ? `${fmt(left, 1)} portion(s) iront au frigo.` : "Tout le plat."}>
+                <input className="input max-w-[8rem]" type="number" min={0} max={portionsNum} step="any" value={eaten ?? portions} onChange={(e) => setEaten(e.target.value)} />
+              </Field>
+            )}
+          </div>
 
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
@@ -331,27 +356,27 @@ export function PrepareRecipeForm({ onDone, eatNow }: { onDone: (item: FridgeIte
       <button type="submit" className="btn-primary w-full" disabled={save.isPending || !recipe}>
         <ChefHat className="h-4 w-4" />
         {eatNow
-          ? (recipe && portionsNum > 0 ? `Préparer et manger · ${fmt(portionsNum, 1)} portion(s)` : "Préparer et manger")
+          ? (recipe && eatenNum > 0 ? `Préparer et manger · ${fmt(eatenNum, 1)} portion(s)` : "Préparer et manger")
           : (recipe && portionsNum > 0 ? `Préparer · ${fmt(portionsNum, 1)} portion(s) au frigo` : "Préparer")}
       </button>
     </form>
   );
 }
 
-export function PrepareRecipeModal({ onClose, onDone, eatNow }: {
+export function PrepareRecipeModal({ onClose, onDone, eatNow, initial }: {
   onClose: () => void;
   onDone: (item: FridgeItem) => void;
   eatNow?: EatNow;
+  initial?: InitialRecipe;
 }) {
   return (
     <Modal title={eatNow ? "Préparer et manger une recette" : "Préparer une recette"} onClose={onClose}>
       {eatNow && (
         <p className="mb-3 text-sm text-slate-600">
-          Tout le plat est noté dans ce repas ({MOMENT_LABELS[eatNow.moment].toLowerCase()}) : il ne va pas au frigo.
-          Pour en garder une partie, prépare-le plutôt depuis le Frigo.
+          Ce que tu manges maintenant est noté dans ce repas ({MOMENT_LABELS[eatNow.moment].toLowerCase()}). S'il en reste, le reste va au frigo.
         </p>
       )}
-      <PrepareRecipeForm eatNow={eatNow} onDone={(item) => { onDone(item); onClose(); }} />
+      <PrepareRecipeForm eatNow={eatNow} initial={initial} onDone={(item) => { onDone(item); onClose(); }} />
     </Modal>
   );
 }

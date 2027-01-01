@@ -7,6 +7,7 @@ import { useIngredients, useReceiptDrafts } from "../api/queries";
 import type { Ingredient, Receipt, ReceiptDraft, ReceiptDraftLine, ReceiptItem, ReceiptLine, ReceiptProduct, ReceiptSummary } from "../api/types";
 import { useCurrentUser } from "../auth/AuthContext";
 import { addDays, formatFull, todayISO } from "../lib/dates";
+import { euros, prixLabel } from "../lib/money";
 import { fmt } from "../lib/nutrition";
 import { searchKey } from "../lib/text";
 import { useUsageCounts } from "../lib/usage";
@@ -33,8 +34,6 @@ interface Row {
 
 const MAX_PDF = 3 * 1024 * 1024;
 const num = (s: string) => parseFloat(s.replace(",", ".")) || 0;
-const euros = (n: number) => `${n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
-const prixLabel = (prix: number, unite: string) => `${euros(prix)}${unite === "kg" ? "/kg" : ""}`;
 
 /** Quantité d'achat : poids du ticket, sinon ce qu'on a retenu pour ce nom, le paquet du catalogue, ou la contenance du nom.
  *  Jamais la portion par défaut : inconnue, elle est demandée (une seule fois). */
@@ -318,7 +317,7 @@ function Review({ draft, mode: initialMode, onBack, onDone }: {
   const missing = toAdd.filter(({ r }) => quantite(r) <= 0);
 
   const save = useMutation({
-    mutationFn: () => api<{ ajoutes: number; ignores: number }>(`/users/${user.id}/receipts/import`, {
+    mutationFn: () => api<{ ajoutes: number; ignores: number; courses: number }>(`/users/${user.id}/receipts/import`, {
       method: "POST",
       body: {
         enseigne, date, total: analysis.total ?? analysis.somme, empreinte: analysis.empreinte, forcer,
@@ -339,7 +338,7 @@ function Review({ draft, mode: initialMode, onBack, onDone }: {
       invalidateFridge();
       queryClient.invalidateQueries({ queryKey: ["receipt_products"] });
       queryClient.invalidateQueries({ queryKey: ["receipts"] });
-      toast(r.ajoutes ? `🧾 ${r.ajoutes} aliment(s) ajouté(s) au frigo` : "🧾 Ticket enregistré");
+      toast(r.ajoutes ? `🧾 ${r.ajoutes} aliment(s) ajouté(s) au frigo${r.courses ? `, ${r.courses} rayé(s) de ta liste de courses` : ""}` : "🧾 Ticket enregistré");
       if (r.ajoutes) onDone();
       else onBack();
     },

@@ -712,6 +712,29 @@ class ReceiptProductRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# --- Liste de courses ---
+
+class ShoppingLine(BaseModel):
+    """Un aliment du catalogue, ou un texte libre."""
+    ingredient_id: int | None = None
+    libelle: str | None = Field(default=None, max_length=120)
+    quantite: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)   # g / ml ; vide = comme d'habitude
+
+class ShoppingAdd(BaseModel):
+    articles: list[ShoppingLine] = Field(min_length=1, max_length=60)
+
+class ShoppingRecipe(BaseModel):
+    recipe_id: int
+    portions: float = Field(gt=0, le=100, allow_inf_nan=False)
+
+class ShoppingUpdate(BaseModel):
+    coche: bool | None = None
+    quantite: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)
+
+class ShoppingDone(BaseModel):
+    au_frigo: bool = True                 # sinon : seulement vider ce qui est coché
+
+
 # --- Tâches ---
 
 RECURRENCES = ("daily", "weekly", "monthly")

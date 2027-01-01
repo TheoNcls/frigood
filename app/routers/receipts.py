@@ -3,7 +3,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
-from app import receipts as rc
+from app import receipts as rc, shopping
 from app.auth import Principal, check_user_access, get_principal
 from app.catalog_access import is_visible, visible
 from app.database import get_db
@@ -191,6 +191,7 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
     by_reference = {p.reference: p for p in products if p.reference}
     items: list[ReceiptItem] = []
     added = ignored = 0
+    bought: dict[int, float] = {}
     for a in data.articles:
         label = rc.clean_label(a.libelle)
         if not label:
@@ -238,7 +239,9 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
         db.add(item)
         db.flush()
         log_history(db, user_id, item, a.quantite, "ajout", notes=f"Ticket {enseigne}".strip())
+        bought[ing.id] = bought.get(ing.id, 0) + a.quantite
         added += 1
+    crossed = shopping.bought(db, user_id, bought, data.date, receipt=True)
     # Ajouté : il n'est plus en cours (ses lignes suivent en cascade)
     db.query(ReceiptDraft).filter_by(user_id=user_id, empreinte=data.empreinte).delete(synchronize_session=False)
     if done:
@@ -251,7 +254,7 @@ def import_receipt(user_id: int, data: ReceiptImport, principal: Principal = Dep
     except IntegrityError:   # même ticket envoyé deux fois en même temps
         db.rollback()
         raise HTTPException(status_code=409, detail="Ce ticket a déjà été ajouté au frigo")
-    return {"ajoutes": added, "ignores": ignored}
+    return {"ajoutes": added, "ignores": ignored, "courses": crossed}
 
 
 # --- Anciens tickets ---

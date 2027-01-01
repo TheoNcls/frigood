@@ -13,6 +13,7 @@ import { doneDates, isDue, weekStart } from "../lib/habits";
 import type { PlanMilestone } from "../api/types";
 import { CoachText } from "../components/Coach";
 import DayNutritionTiles from "../components/DayNutrition";
+import { HomeMealIdeas } from "../components/MealIdeas";
 import { AroundSport } from "../components/SportNutrition";
 import { Card, ProgressBar } from "../components/ui";
 import { formatLong, formatShort, todayISO } from "../lib/dates";
@@ -86,6 +87,8 @@ export default function Home() {
       )}
       <OverdueTasks />
       <UpcomingImportant />
+
+      {user.nutrition_active && <HomeMealIdeas />}
 
       {user.nutrition_active && (
         <Card title="Nutrition du jour" action={<Link to="/repas" className="text-sm font-medium text-brand-700">Ajouter un repas →</Link>}>
