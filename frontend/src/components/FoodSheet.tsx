@@ -27,7 +27,7 @@ export function FoodName({ ingredient, onOpen }: { ingredient: Ingredient; onOpe
       role="button"
       tabIndex={0}
       title={editable ? "Modifier la fiche" : "Voir la fiche"}
-      className="cursor-pointer rounded py-1 underline decoration-slate-300 decoration-dotted underline-offset-4 hover:text-brand-700 hover:decoration-brand-500"
+      className="cursor-pointer rounded py-1 hover:text-brand-700"
       onClick={() => onOpen(ingredient)}
       onKeyDown={(e: KeyboardEvent) => {
         if (e.key !== "Enter" && e.key !== " ") return;

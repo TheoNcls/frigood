@@ -30,6 +30,14 @@ def is_staple(ing: Ingredient, per_portion: float) -> bool:
     return per_portion <= PINCH_G or (per_portion <= STAPLE_G and bool(_STAPLES.search(plain(f"{ing.categorie or ''} {ing.nom}"))))
 
 
+_AROMATICS = re.compile(r"(oignons?|echalotes?|ails?)\b")
+
+
+def can_repeat(ing: Ingredient, per_portion: float) -> bool:
+    """Peut revenir plusieurs fois dans la journée sans donner l'impression de remanger la même chose : sel, huile, épices, oignon…"""
+    return is_staple(ing, per_portion) or bool(_AROMATICS.match(plain(ing.nom)))
+
+
 # Assiette simple, sans recette : un légume, une source de protéines, un féculent
 _VEG = re.compile(r"\b(legumes?|salades?|laitue|mache|roquette|carottes?|tomates?|courgettes?|epinards?|choux?|brocolis?|poivrons?|haricots? verts?|"
                   r"aubergines?|champignons?|poireaux?|courges?|potirons?|potimarrons?|butternut|navets?|concombres?|endives?|fenouils?|asperges?|"

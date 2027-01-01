@@ -66,6 +66,7 @@ export default function MealIdeas({ moment }: { moment: Moment }) {
   });
 
   const ideas = data?.idees ?? [];
+  const eaten = data?.deja_mange ?? [];
   const shown = all ? ideas : ideas.slice(0, SHOWN);
   const busy = addMeals.isPending;
   const base = { date, moment, recipe_id: null, ingredient_id: null, type_mesure: "poids" as const, notes: null };
@@ -84,7 +85,9 @@ export default function MealIdeas({ moment }: { moment: Moment }) {
         <p className="mt-3 text-sm text-slate-500">
           {data.frigo_vide
             ? <>Ton frigo est vide. <Link to="/frigo" className="font-medium text-brand-700">Ajoute ce que tu as →</Link></>
-            : "Rien à proposer pour ce repas avec ce qu'il y a au frigo."}
+            : eaten.length
+              ? `Rien à proposer sans reprendre ce que tu as déjà mangé aujourd'hui : ${list(eaten)}.`
+              : "Rien à proposer pour ce repas avec ce qu'il y a au frigo."}
         </p>
       ) : (
         <div className="mt-3 space-y-2">
@@ -145,6 +148,7 @@ export default function MealIdeas({ moment }: { moment: Moment }) {
               {all ? "Montrer moins d'idées" : `Voir ${ideas.length - SHOWN} autre${ideas.length - SHOWN > 1 ? "s" : ""} idée${ideas.length - SHOWN > 1 ? "s" : ""}`}
             </button>
           )}
+          {eaten.length > 0 && <p className="text-xs text-slate-500">Pas reproposé, car déjà mangé aujourd'hui : {list(eaten)}.</p>}
         </div>
       )}
     </Card>

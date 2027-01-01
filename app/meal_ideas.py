@@ -1,4 +1,5 @@
-"""« Je mange quoi ? » : idées de repas avec le frigo, ce qui périme d'abord, selon ce qu'il reste à manger dans la journée.
+"""« Je mange quoi ? » : idées de repas avec le frigo, ce qui périme d'abord, selon ce qu'il reste à manger dans la journée,
+et sans reprendre un aliment déjà mangé ce jour-là.
 
 Trois sortes d'idées : un plat déjà prêt, une recette faisable (ou presque), et à défaut une assiette simple. Tout est calculé, sans IA."""
 import re
@@ -10,8 +11,8 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.auth import Principal
 from app.catalog_access import visible
 from app.coach import _meal_totals
-from app.fridge_service import EPS
-from app.kitchen import Needs, Stock, diet_ok, plain, plate_kind, usable_stock
+from app.fridge_service import EPS, recipe_composition
+from app.kitchen import Needs, Stock, can_repeat, diet_ok, plain, plate_kind, usable_stock
 from app.models import FridgeHistory, FridgeItem, Ingredient, MealLog, Recipe, RecipeIngredient, User
 from app.prices import Price, latest_prices
 from app.sport_energy import day_targets
@@ -41,13 +42,34 @@ def _suits(recipe: Recipe, moment: str) -> bool:
     return main or not (morning or snack or _NEVER.search(kind))
 
 
-def _meal_target(db: Session, user: User, day: date, moment: str) -> tuple[dict | None, dict | None]:
+def _day_logs(db: Session, user: User, day: date) -> list[MealLog]:
+    return (db.query(MealLog).options(joinedload(MealLog.ingredient), selectinload(MealLog.preparation), joinedload(MealLog.recipe))
+            .filter(MealLog.user_id == user.id, MealLog.date == day).all())
+
+
+def _eaten_foods(logs: list[MealLog]) -> dict[int, Ingredient]:
+    """Aliments de ces repas, seuls ou dans un plat. Sel, huile, oignon… n'y sont pas, ils peuvent resservir."""
+    out: dict[int, Ingredient] = {}
+    for log in logs:
+        if log.ingredient:
+            # Un aliment noté seul : c'est bien lui qu'on a mangé, même en petite quantité
+            parts = [(log.ingredient, float("inf"))]
+        elif log.preparation:
+            parts = [(p.ingredient, p.quantite / (log.preparation.portions or 1)) for p in log.preparation.ingredients]
+        elif log.recipe:
+            known = {ri.ingredient_id: ri.ingredient for ri in log.recipe.ingredients}
+            parts = [(known[i], q) for i, q in recipe_composition(log.recipe, 1).items()]
+        else:
+            parts = []
+        out.update({ing.id: ing for ing, q in parts if ing and not can_repeat(ing, q)})
+    return out
+
+
+def _meal_target(db: Session, user: User, day: date, moment: str, logs: list[MealLog]) -> tuple[dict | None, dict | None]:
     """Ce qu'il reste à manger aujourd'hui, et la part de ce repas ; (None, None) sans objectif de calories."""
     target = day_targets(db, user, day, day)["jours"][0]
     if not target["calories"]:
         return None, None
-    logs = (db.query(MealLog).options(joinedload(MealLog.ingredient), selectinload(MealLog.preparation), joinedload(MealLog.recipe))
-            .filter(MealLog.user_id == user.id, MealLog.date == day).all())
     eaten = {"kcal": 0.0, "proteines_g": 0.0, "glucides_g": 0.0, "lipides_g": 0.0}
     for log in logs:
         _meal_totals(log, eaten)
@@ -88,7 +110,12 @@ def _urgency(days: int | None) -> float:
 class _Ideas:
     def __init__(self, db: Session, user: User, principal: Principal, day: date, moment: str):
         self.db, self.user, self.principal, self.day, self.moment = db, user, principal, day, moment
-        self.left, self.target = _meal_target(db, user, day, moment)
+        logs = _day_logs(db, user, day)
+        self.left, self.target = _meal_target(db, user, day, moment, logs)
+        # Déjà mangé aujourd'hui : on ne le repropose pas ; `repeated` garde ce qui a fait écarter une idée, pour le dire
+        self.today = _eaten_foods(logs)
+        self.today_recipes = {log.recipe_id for log in logs if log.recipe_id}
+        self.repeated: set[str] = set()
         self.stock: Stock = usable_stock(db, user.id, day)
         self.prices: dict[int, Price] = latest_prices(db, user.id)
         self.found: list[tuple[float, dict]] = []
@@ -108,6 +135,14 @@ class _Ideas:
         count, last = self.eaten.get(recipe_id, (0, None))
         ago = (self.day - last).days if last else 99
         return min(count, 10) - (12 if ago <= 2 else 5 if ago <= 5 else 0)
+
+    def _already_eaten(self, recipe: Recipe, parts: dict[int, float], portions: float) -> bool:
+        """Cette idée reprend-elle la recette ou un aliment d'aujourd'hui ? (le fond de placard ne compte pas)"""
+        again = {self.today[i].nom for i, q in parts.items() if i in self.today and not can_repeat(self.today[i], q / portions)}
+        if recipe.id in self.today_recipes:
+            again = again or {recipe.nom}
+        self.repeated |= again
+        return bool(again)
 
     def _keep(self, score: float, idea: dict, kcal: float, prot: float):
         self.found.append((score + 20 * _fit(kcal, prot, self.target), {**idea, "calories": round(kcal), "proteines": round(prot)}))
@@ -130,6 +165,8 @@ class _Ideas:
             portions = min(1, item.quantite)
             prep = item.preparation
             parts = {p.ingredient_id: p.quantite * portions / prep.portions for p in prep.ingredients} if prep else Needs(recipe, portions, {}).composition
+            if self._already_eaten(recipe, parts, portions):
+                continue
             kcal, prot = _nutrition(parts, {**self._catalog(parts), **{ri.ingredient_id: ri.ingredient for ri in recipe.ingredients}})
             self._keep(75 + 40 * _urgency(days) + min(0, self._habit(recipe.id)) / 3, {
                 "type": "plat", "fridge_item_id": item.id, "recipe_id": recipe.id, "nom": recipe.nom, "portions": round(portions, 2),
@@ -164,6 +201,8 @@ class _Ideas:
             real = len(n.present) + len(n.missing)
             if not n.present or len(n.missing) > MAX_MISSING or len(n.present) / real < 0.5:
                 continue
+            if self._already_eaten(r, n.composition, n.portions):
+                continue
             days = sorted((d, i) for i in n.present if (d := self.stock[i][1]) is not None and d <= SOON)
             kcal, prot = _nutrition(n.composition, n.ingredients)
             costs = [self.prices[i].cost(q) if i in self.prices else None for i, q in n.composition.items() if i not in n.to_check]
@@ -185,6 +224,9 @@ class _Ideas:
         for ing in self._catalog(self.stock).values():
             kind, (have, days) = plate_kind(ing), self.stock[ing.id]
             if not kind or have < 50 or not diet_ok(ing, self.user.regime_alimentaire):
+                continue
+            if ing.id in self.today:
+                self.repeated.add(ing.nom)
                 continue
             rank = (-_urgency(days), 999 if days is None else days, ing.id)
             if kind not in best or rank < best[kind][0]:
@@ -227,4 +269,5 @@ def ideas(db: Session, user: User, principal: Principal, day: date, moment: str)
     if sum(not i.get("manque") for i in out) < 3 and (plate := found.plate()):
         ready = next((k for k, i in enumerate(out) if i.get("manque")), len(out))
         out.insert(ready, plate)
-    return {"moment": moment, "restant": found.left, "frigo_vide": not found.stock and not out, "idees": out}
+    return {"moment": moment, "restant": found.left, "frigo_vide": not found.stock and not out and not found.repeated,
+            "deja_mange": sorted(found.repeated, key=plain), "idees": out}

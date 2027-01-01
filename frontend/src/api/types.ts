@@ -279,6 +279,8 @@ export interface MealIdeas {
   /** Ce qu'il reste à manger dans la journée ; null sans objectif */
   restant: { calories: number; proteines: number | null } | null;
   frigo_vide: boolean;
+  /** Aliments mangés aujourd'hui qui ont fait écarter des idées */
+  deja_mange?: string[];
   idees: MealIdea[];
 }
 
